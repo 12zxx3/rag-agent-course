@@ -1,0 +1,26 @@
+通用智能体知识库示例文档
+========================
+
+手写 Agent 主循环
+Agent 主循环是指不依赖 LangChain、Dify 等现成框架，直接调用通义千问 Qwen API，
+通过 while 循环管理 messages、解析 tool_calls、本地执行函数并回填结果，直到模型输出最终答复。
+核心组成：消息管理、Function Calling 分发、循环终止条件、上下文压缩。
+
+Function Calling 工具调用
+通义千问支持 OpenAI 兼容的 tools 参数，模型可返回 tool_calls 指定函数名与 JSON 参数。
+本地封装的工具包括：run_python（隔离沙箱执行代码）、calculate（数值与符号计算）、
+web_search（千问内置 enable_search 联网搜索）、retrieve_knowledge（资料检索）。
+
+多模态交互
+图像输入使用 qwen3-vl-plus 进行视觉理解；语音输入使用 qwen-audio-3.1-asr-flash 转写；
+办公文件解析支持 PDF、Word(docx)、Excel(xlsx)、PPT(pptx)、CSV、TXT；
+多模态输出由 matplotlib 生成图表并返回图片 URL。
+
+子智能体调度
+主 Agent 将复杂任务拆解为多个独立子任务，每个子 Agent 持有独立 messages 上下文，
+通过 asyncio.gather 并发执行，最后由主 Agent 汇总各子 Agent 结论。
+适用于多角度调研、并行评测、综合报告生成等场景。
+
+上下文工程
+资料检索采用 Grep 关键词匹配（按命中词频打分），不调用 Embedding、不实现向量 RAG。
+上下文压缩在对话历史超过阈值时，将较早轮次摘要为一条系统记忆，节省 token 并保留关键信息。

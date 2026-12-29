@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>通用智能体 · Qwen 手写主循环</title>
+<style>
+  :root{--bg:#f6f7f9;--card:#fff;--ink:#1f2329;--muted:#646a73;--line:#e5e6eb;--accent:#185fa5;--accent2:#0f6e56}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding:24px 16px 120px}
+  header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:18px}
+  h1{font-size:20px;margin:0;font-weight:600}.badge{background:#e6f1fb;color:var(--accent);padding:4px 10px;border-radius:6px;font-size:12px}
+  .badge.demo{background:#faeeda;color:#854f0b}
+  .tag{display:inline-block;background:#eef2f7;color:#3c4a5a;padding:2px 8px;border-radius:5px;font-size:12px;margin:2px}
+  .chat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-height:300px}
+  .msg{margin:0 0 14px}.msg .who{font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:600}
+  .bubble{padding:10px 14px;border-radius:10px;white-space:pre-wrap;word-break:break-word}
+  .user .bubble{background:#e6f1fb;margin-left:12%}.assistant .bubble{background:#f2f3f5;margin-right:6%}
+  details{margin-top:8px;background:#fafbfc;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px}
+  summary{cursor:pointer;color:var(--accent)}
+  .tool{margin:6px 0;padding:6px 8px;background:#fff;border-left:3px solid var(--accent2);border-radius:4px}
+  .tool b{color:var(--accent2)}
+  .tool pre{margin:4px 0 0;white-space:pre-wrap;word-break:break-all;font-size:11px;color:var(--muted)}
+  img.chart{max-width:100%;border:1px solid var(--line);border-radius:8px;margin-top:8px}
+  .bar{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);padding:12px 16px}
+  .bar .inner{max-width:900px;margin:0 auto;display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+  textarea{flex:1;min-width:220px;min-height:44px;max-height:120px;resize:vertical;padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit}
+  button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 18px;cursor:pointer;font:inherit}
+  button:hover{opacity:.9}button.ghost{background:#eef2f7;color:var(--ink)}
+  .files{font-size:12px;color:var(--muted);margin-top:4px}
+  .samples{margin-bottom:14px}
+  button.voice{background:var(--accent2)}
+  button.mic{background:#c2410c}
+  button.mic.recording{background:#e0453a;animation:pulse 1.2s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.65}}
+  #voice_panel{display:none;max-width:900px;margin:0 auto 8px;background:#f2f8f5;border:1px solid #cfe6dc;border-radius:8px;padding:8px 12px;font-size:13px}
+  #voice_panel audio{display:block;margin:8px 0 4px;max-width:100%}
+  .asr-state{color:var(--accent2);font-weight:600}
+  .meter{height:6px;background:#e5e6eb;border-radius:3px;margin:6px 0;overflow:hidden;max-width:320px}
+  .meter i{display:block;height:100%;width:0;background:#e0453a;transition:width .15s}
+  .asr-opt{display:inline-flex;align-items:center;gap:4px;margin-left:8px;font-size:12px;color:#33445e}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>通用智能体 · Qwen 手写主循环</h1>
+    <span id="mode" class="badge">加载中…</span>
+  </header>
+  <div class="samples">
+    <span class="tag">多模态</span> 直接说话 / 上传图片·音频·PDF·Word·Excel·PPT
+    <span class="tag">工具调用</span> 联网 · Python · 数值计算
+    <span class="tag">子Agent</span> 并发拆解汇总
+    <span class="tag">上下文工程</span> Grep 关键词检索 + 上下文压缩
+  </div>
+  <div id="chat" class="chat"></div>
+</div>
+<div class="bar">
+<div id="voice_panel"></div>
+<div class="inner">
+  <input type="file" id="file" multiple style="display:none" onchange="onFiles(this)">
+  <input type="file" id="voice" accept=".wav,.mp3,.m4a,.ogg,.flac,audio/*" style="display:none" onchange="onVoice(this)">
+  <button class="ghost" onclick="document.getElementById('file').click()">上传附件</button>
+  <button class="mic" id="micBtn" onclick="toggleMic()">🎤 直接说话</button>
+  <button class="voice" onclick="document.getElementById('voice').click()">上传音频文件</button>
+  <textarea id="q" placeholder="点「直接说话」对着麦克风讲，或在此输入问题" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send()}"></textarea>
+  <button onclick="send()">发送</button>
+</div>
+<div class="files" id="fname" style="max-width:900px;margin:4px auto 0">语音输入：支持 .wav/.mp3/.m4a/.ogg/.flac，≤20MB、0.3~30 秒；<label class="asr-opt"><input type="checkbox" id="upload_only" checked> 仅上传、暂不识别（默认勾选；必须手动点「开始识别」才调用 ASR，开关 ALLOW_ASR）</label></div>
+</div>
+<script>
+let files=[];let sid='s'+Math.random().toString(36).slice(2,8);
+fetch('/api/health').then(r=>r.json()).then(d=>{
+  document.getElementById('mode').textContent=(d.demo_mode?'演示模式（无API Key·完整链路）':'真实模式 · '+d.model)+
+    ' · 语音'+(d.asr_enabled?'已启用':'未启用('+d.asr_flag+'=0)');
+});
+function add(role,html){const c=document.getElementById('chat');const m=document.createElement('div');m.className='msg '+role;
+  m.innerHTML='<div class="who">'+(role==='user'?'我':'智能体')+'</div><div class="bubble">'+html+'</div>';c.appendChild(m);return m;}
+function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function onFiles(el){files=Array.from(el.files).map(f=>({file:f}));document.getElementById('fname').textContent='已选：'+files.map(f=>f.file.name).join('、');}
+function onVoice(el){const f=el.files&&el.files[0];if(f)submitAudio(f,f.name);el.value='';}
+
+// 第一步仅上传与离线校验，绝不调用 ASR；第二步必须用户手动点击「开始识别」
+let pendingAudio=null;
+async function submitAudio(blob,label){
+  const panel=document.getElementById('voice_panel');
+  const only=document.getElementById('upload_only').checked;
+  pendingAudio={blob,label};
+  const localUrl=URL.createObjectURL(blob);
+  panel.style.display='block';
+  panel.innerHTML='<b>🎙 正在上传（暂不识别）：</b>'+esc(label)+'<audio controls src="'+localUrl+'"></audio>'+
+    '<span class="asr-state" id="asr_state">正在校验格式/大小/时长并保存，本次不会调用 ASR…</span>';
+  const fd=new FormData();fd.append('audio',blob,label);fd.append('upload_only','true');
+  try{
+    const r=await fetch('/api/asr',{method:'POST',body:fd});const d=await r.json();
+    if(!r.ok||d.error)throw new Error(d.error||'上传失败');
+    const audioUrl=d.audio_url;
+    panel.innerHTML='<b>🎙 '+(only?'已上传（仅上传模式）':'已上传（待手动识别）')+'：</b>'+esc(d.orig_name||label)+
+      ' · '+Number(d.duration_sec||0).toFixed(1)+'s · '+Number((d.bytes||0)/1024).toFixed(1)+' KB'+
+      '<audio controls src="'+audioUrl+'"></audio>'+
+      '<div id="asr_state">尚未调用 '+esc(d.asr_model)+'；确认账单后手动点击「开始识别」才会发起 ASR。</div>'+
+      '<button class="voice" id="asr_start" onclick="startRecognition()">▶ 开始识别</button>';
+    add('user','<b>🎙 语音已上传（暂未识别）</b>（'+esc(d.orig_name||label)+'）<audio controls src="'+audioUrl+'" style="display:block;margin:8px 0;max-width:100%"></audio>'+
+      '<div style="margin-top:4px">尚未调用 ASR，需手动点击「开始识别」</div>');
+  }catch(e){
+    const s=document.getElementById('asr_state');if(s)s.textContent='上传失败：'+esc(e.message);
+    panel.innerHTML+='<div style="color:#c2410c">上传失败：'+esc(e.message)+'</div>';
+    add('assistant','<span style="color:#c2410c">语音上传失败：</span>'+esc(e.message));
+  }
+}
+async function startRecognition(){
+  if(!pendingAudio)return;
+  const {blob,label}=pendingAudio,panel=document.getElementById('voice_panel');
+  const btn=document.getElementById('asr_start');if(btn)btn.disabled=true;
+  const state=document.getElementById('asr_state');if(state)state.textContent='正在调用 qwen-audio-3.1-asr-flash 识别…';
+  const fd=new FormData();fd.append('audio',blob,label);fd.append('upload_only','false');
+  try{
+    const r=await fetch('/api/asr',{method:'POST',body:fd});const d=await r.json();
+    if(!r.ok||d.error)throw new Error(d.error||'识别失败');
+    const audioUrl=d.audio_url,text=(d.transcript||'').trim();
+    panel.innerHTML='<b>🎙 语音已识别：</b>'+esc(d.orig_name||label)+' · '+esc(d.asr_model)+
+      ' · '+Number(d.duration_sec||0).toFixed(1)+'s<audio controls src="'+audioUrl+'"></audio>'+
+      '<div>识别文字：'+esc(text||'（空）')+'</div>'+
+      '<label class="asr-opt"><input type="checkbox" id="asr_auto" checked> 识别后自动交给主模型处理</label>';
+    add('user','<b>🎙 语音识别结果</b>（'+esc(d.orig_name||label)+'）<audio controls src="'+audioUrl+'" style="display:block;margin:8px 0;max-width:100%"></audio>'+
+      '<div style="margin-top:4px">'+esc(text||'（未识别到文字）')+'</div>');
+    const q=document.getElementById('q');q.value=text;q.focus();
+    if(text && document.getElementById('asr_auto').checked){send();}
+  }catch(e){
+    if(state)state.textContent='识别失败：'+esc(e.message);
+    panel.innerHTML+='<div style="color:#c2410c">识别失败：'+esc(e.message)+'</div>';
+    if(btn)btn.disabled=false;
+    add('assistant','<span style="color:#c2410c">语音识别失败：</span>'+esc(e.message));
+  }
+}
+
+// ---- 麦克风实时录音：Web Audio 采集 16kHz 单声道 PCM，编码为 WAV ----
+let rec=null;
+function encodeWav(pcm,rate){
+  const buf=new ArrayBuffer(44+pcm.length*2),v=new DataView(buf);
+  const s=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i));};
+  s(0,'RIFF');v.setUint32(4,36+pcm.length*2,true);s(8,'WAVE');s(12,'fmt ');
+  v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);
+  s(36,'data');v.setUint32(40,pcm.length*2,true);
+  for(let i=0;i<pcm.length;i++){const x=Math.max(-1,Math.min(1,pcm[i]));v.setInt16(44+i*2,x<0?x*0x8000:x*0x7fff,true);}
+  return new Blob([buf],{type:'audio/wav'});
+}
+function resample(input,from,to){
+  if(from===to)return input;
+  const ratio=from/to,n=Math.floor(input.length/ratio),out=new Float32Array(n);
+  for(let i=0;i<n;i++){const x=i*ratio,i0=Math.floor(x),f=x-i0;out[i]=input[i0]*(1-f)+(input[i0+1]||0)*f;}
+  return out;
+}
+async function toggleMic(){
+  const btn=document.getElementById('micBtn'),panel=document.getElementById('voice_panel');
+  if(rec){ // 停止并识别
+    const r=rec;rec=null;
+    clearInterval(r.timer);btn.classList.remove('recording');btn.textContent='🎤 直接说话';
+    try{r.proc.disconnect();}catch(e){}
+    r.stream.getTracks().forEach(t=>t.stop());
+    try{await r.ctx.close();}catch(e){}
+    const total=r.chunks.reduce((a,c)=>a+c.length,0);
+    if(total < r.rate*0.3){panel.innerHTML='<span style="color:#c2410c">录音太短，请点「直接说话」重新讲一句</span>';return;}
+    if(r.peak < 0.002){
+      panel.innerHTML='<span style="color:#c2410c">未检测到声音（麦克风输入为静音，已跳过识别避免空调用）。'+
+        '请检查：① 浏览器是否允许麦克风；② 系统默认输入设备是否选中可用麦克风且未静音；'+
+        '③ 建议用浏览器地址栏以 localhost 或 HTTPS 打开再试，或改用「上传音频文件」。</span>';
+      return;
+    }
+    const pcm=new Float32Array(total);let off=0;r.chunks.forEach(c=>{pcm.set(c,off);off+=c.length;});
+    const wav=encodeWav(resample(pcm,r.rate,16000),16000);
+    submitAudio(wav,'mic_'+Date.now()+'.wav');
+    return;
+  }
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    panel.style.display='block';panel.innerHTML='<span style="color:#c2410c">当前浏览器不支持麦克风录音，请改用「上传音频文件」或使用 HTTPS / localhost 打开</span>';return;
+  }
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+    const AC=window.AudioContext||window.webkitAudioContext;
+    let ctx;try{ctx=new AC({sampleRate:16000});}catch(e){ctx=new AC();}
+    if(ctx.state==='suspended')await ctx.resume();
+    const src=ctx.createMediaStreamSource(stream);
+    const proc=ctx.createScriptProcessor(4096,1,1);
+    const chunks=[];const rate=ctx.sampleRate;const level={peak:0};
+    proc.onaudioprocess=e=>{
+      const ch=e.inputBuffer.getChannelData(0);chunks.push(new Float32Array(ch));
+      let s=0,n=0;for(let i=0;i<ch.length;i+=8){s+=ch[i]*ch[i];n++;}
+      const rms=Math.sqrt(s/Math.max(1,n));if(rms>level.peak)level.peak=rms;
+      const bar=document.getElementById('rec_lv');if(bar)bar.style.width=Math.min(100,Math.round(rms*400))+'%';
+    };
+    const gain=ctx.createGain();gain.gain.value=0; // 静音输出，避免麦克风回授啸叫
+    src.connect(proc);proc.connect(gain);gain.connect(ctx.destination);
+    panel.style.display='block';
+    panel.innerHTML='<b style="color:#e0453a">● 正在聆听…</b> 对着麦克风说话，说完点「⏹ 停止并识别」 <span id="rec_t" class="asr-state">0s</span>'+
+      '<div class="meter"><i id="rec_lv"></i></div>';
+    const t0=Date.now();const timer=setInterval(()=>{const el=document.getElementById('rec_t');if(el)el.textContent=((Date.now()-t0)/1000).toFixed(0)+'s';},500);
+    rec={stream,ctx,proc,chunks,rate,timer,level};
+    btn.classList.add('recording');btn.textContent='⏹ 停止并识别';
+  }catch(e){
+    panel.style.display='block';
+    panel.innerHTML='<span style="color:#c2410c">无法访问麦克风（'+esc(e.name||'权限被拒')+'）：请允许麦克风权限，并用 HTTPS 或 localhost 打开</span>';
+  }
+}
+async function send(){
+  const q=document.getElementById('q');const text=q.value.trim();if(!text&&!files.length)return;
+  q.value='';add('user',esc(text)+(files.length?'（含附件：'+files.map(f=>f.file.name).join('、')+'）':''));
+  let saved=[];
+  if(files.length){const fd=new FormData();files.forEach(f=>fd.append('files',f.file));
+    const r=await fetch('/api/upload',{method:'POST',body:fd});saved=(await r.json()).files.map(x=>x.saved_name);}
+  files=[];document.getElementById('fname').textContent='';document.getElementById('file').value='';
+  const fd=new FormData();fd.append('message',text);fd.append('session_id',sid);fd.append('attachments',JSON.stringify(saved));
+  const m=add('assistant','思考中…');
+  try{
+    const r=await fetch('/api/chat',{method:'POST',body:fd});const d=await r.json();
+    let html=esc(d.answer||'');
+    if(d.trace&&d.trace.length){
+      html+='<details><summary>工具调用轨迹（'+d.trace.length+' 次）</summary>'+d.trace.map(t=>{
+        let imgs=(t.result.match(/\/api\/chart\/[^\"\\]+\.png/g)||[]);
+        return '<div class="tool"><b>'+esc(t.tool)+'</b> '+esc(JSON.stringify(t.args).slice(0,180))+
+          '<pre>'+esc(t.result.slice(0,500))+'</pre>'+imgs.map(u=>'<img class="chart" src="'+u+'">').join('')+'</div>';
+      }).join('')+'</details>';
+    }
+    m.querySelector('.bubble').innerHTML=html;
+  }catch(e){m.querySelector('.bubble').textContent='请求失败：'+e;}
+}
+</script>
+</body>
+</html>

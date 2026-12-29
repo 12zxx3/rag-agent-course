@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RAG-6DPose 复现评测助手 · 硕士课题科研智能体</title>
+<style>
+  :root{--bg:#f5f7fb;--card:#fff;--ink:#1c2230;--muted:#647084;--line:#e3e8f0;--accent:#2f6fed;--accent2:#0f766e;--warn:#c2410c}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 -apple-system,"Microsoft YaHei",sans-serif}
+  .wrap{max-width:960px;margin:0 auto;padding:24px 16px 130px}
+  header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+  h1{font-size:20px;margin:0;font-weight:650}.sub{font-size:12px;color:var(--muted);margin-top:2px}
+  .badge{background:#e6effd;color:var(--accent);padding:4px 10px;border-radius:6px;font-size:12px}
+  .badge.demo{background:#faeeda;color:#854f0b}
+  .bar-info{background:#eef3fb;border:1px solid #dbe6f8;border-radius:10px;padding:10px 14px;font-size:12px;color:#33445e;margin-bottom:14px}
+  .bar-info b{color:var(--accent)}
+  .quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:16px}
+  .qcard{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px 13px;cursor:pointer;transition:.15s}
+  .qcard:hover{border-color:var(--accent);transform:translateY(-1px);box-shadow:0 3px 10px rgba(47,111,237,.08)}
+  .qcard .n{font-size:11px;color:var(--accent);font-weight:700}
+  .qcard .t{font-weight:600;margin:3px 0}.qcard .d{font-size:11px;color:var(--muted)}
+  .pipeline{display:flex;align-items:center;gap:10px;margin-bottom:16px;flex-wrap:wrap}
+  button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;font:inherit}
+  button:hover{opacity:.9}button.ghost{background:#e8eef7;color:var(--ink)}
+  button.pipe{background:var(--accent2)}
+  .chat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-height:280px}
+  .msg{margin:0 0 14px}.msg .who{font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:600}
+  .bubble{padding:10px 14px;border-radius:10px;white-space:pre-wrap;word-break:break-word}
+  .user .bubble{background:#e6effd;margin-left:12%}.assistant .bubble{background:#f3f5f9;margin-right:4%}
+  details{margin-top:8px;background:#fafbfd;border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:12px}
+  summary{cursor:pointer;color:var(--accent)}
+  .tool{margin:6px 0;padding:6px 8px;background:#fff;border-left:3px solid var(--accent2);border-radius:4px}
+  .tool b{color:var(--accent2)}
+  .tool pre{margin:4px 0 0;white-space:pre-wrap;word-break:break-all;font-size:11px;color:var(--muted)}
+  img.chart{max-width:100%;border:1px solid var(--line);border-radius:8px;margin-top:8px}
+  .bar{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);padding:12px 16px}
+  .bar .inner{max-width:960px;margin:0 auto;display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+  textarea{flex:1;min-width:220px;min-height:44px;max-height:120px;resize:vertical;padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit}
+  button.voice{background:var(--accent2)}
+  .files{font-size:12px;color:var(--muted);margin-top:4px}
+  #voice_panel{display:none;max-width:960px;margin:0 auto 8px;background:#f2f8f5;border:1px solid #cfe6dc;border-radius:8px;padding:8px 12px;font-size:13px}
+  #voice_panel audio{display:block;margin:8px 0 4px;max-width:100%}
+  .asr-state{color:var(--accent2);font-weight:600}
+  .asr-opt{display:inline-flex;align-items:center;gap:4px;margin-left:8px;font-size:12px;color:#33445e}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>RAG-6DPose 复现评测助手</h1>
+      <div class="sub">硕士课题科研智能体 · 一套手写内核 + 可插拔课题适配层</div>
+    </div>
+    <span id="mode" class="badge">加载中…</span>
+  </header>
+  <div class="bar-info">
+    <b>课题</b>：T-LESS（test_primesense，10252 目标）上复现 RAG-6DPose，SurfEmb 为基线 ·
+    <b>已完成</b>：示例数据全量推理与抽样可视化 ·
+    <b>待完成</b>：① 真值误差统计 ② 初始/精修对比 ③ BOP 正式评测
+    <div style="margin-top:6px;color:#c2410c;font-weight:600">⚠ 示例数据，仅用于功能演示（sample_demo，seed=42；非真实 T-LESS 复现或 BOP 评测结果）；接入真实数据与 BOP Toolkit 后重算。</div>
+  </div>
+  <div class="quick">
+    <div class="qcard" onclick="ask('计算 poses[1] 精修位姿相对 scene_gt.json 的平移误差(mm)与旋转误差(°)统计，并画分布图')">
+      <div class="n">任务 01</div><div class="t">真值误差统计</div>
+      <div class="d">读 scene_gt.json，平移 mm / 旋转 ° + 分布图</div>
+    </div>
+    <div class="qcard" onclick="ask('对比 poses[0] 初始位姿与 poses[1] 精修位姿的误差分布，给出均值、中位数与改善率')">
+      <div class="n">任务 02</div><div class="t">初始 / 精修对比</div>
+      <div class="d">poses[0] vs poses[1] 定量对比与箱线图</div>
+    </div>
+    <div class="qcard" onclick="ask('按 BOP 流程计算 ADD-S 与平均召回率 AR，并与 SurfEmb 基线比较')">
+      <div class="n">任务 03</div><div class="t">BOP 正式评测</div>
+      <div class="d">ADD/ADD-S · AR · SurfEmb 基线对照</div>
+    </div>
+    <div class="qcard" onclick="ask('检索论文中 BOP 平均召回率指标定义与 SurfEmb 基线结果')">
+      <div class="n">资料检索</div><div class="t">论文 / 复现资料检索</div>
+      <div class="d">Grep 检索论文翻译与复现进展 PPT</div>
+    </div>
+  </div>
+  <div class="pipeline">
+    <button class="pipe" onclick="runPipeline()">⚡ 一键并发三项评测（子 Agent 并发演示）</button>
+    <span class="sub" id="pipe-hint">异步并发执行误差统计、初始/精修对比、BOP 评测并汇总</span>
+  </div>
+  <div id="chat" class="chat"></div>
+</div>
+<div class="bar">
+<div id="voice_panel"></div>
+<div class="inner">
+  <input type="file" id="file" multiple style="display:none" onchange="onFiles(this)">
+  <input type="file" id="voice" accept=".wav,.mp3,.m4a,.ogg,.flac,audio/*" style="display:none" onchange="onVoice(this)">
+  <button class="ghost" onclick="document.getElementById('file').click()">上传附件</button>
+  <button class="voice" onclick="document.getElementById('voice').click()">🎙 上传语音</button>
+  <textarea id="q" placeholder="输入评测/检索需求，或上传语音后自动识别并交给主模型处理" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send()}"></textarea>
+  <button onclick="send()">发送</button>
+</div>
+<div class="files" id="fname" style="max-width:960px;margin:4px auto 0">语音输入：支持 .wav/.mp3/.m4a/.ogg/.flac，≤20MB、0.3~30 秒；<label class="asr-opt"><input type="checkbox" id="upload_only" checked> 仅上传、暂不识别（默认勾选；必须手动点「开始识别」才调用 ASR，独立开关 ALLOW_ROBOTICS_ASR）</label></div>
+</div>
+<script>
+let files=[];let sid='r'+Math.random().toString(36).slice(2,8);
+fetch('/api/health').then(r=>r.json()).then(d=>{
+  document.getElementById('mode').textContent=(d.demo_mode?'离线演示模式（完整链路）':'真实模式 · '+d.model)+
+    ' · 语音'+(d.asr_enabled?'已启用':'未启用('+d.asr_flag+'=0)');
+});
+function add(role,html){const c=document.getElementById('chat');const m=document.createElement('div');m.className='msg '+role;
+  m.innerHTML='<div class="who">'+(role==='user'?'我':'评测助手')+'</div><div class="bubble">'+html+'</div>';c.appendChild(m);return m;}
+function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function onFiles(el){files=Array.from(el.files).map(f=>({file:f}));document.getElementById('fname').textContent='已选：'+files.map(f=>f.file.name).join('、');}
+function onVoice(el){const f=el.files&&el.files[0];if(f)submitAudio(f,f.name);el.value='';}
+// 第一步仅上传与离线校验，绝不调用 ASR；第二步必须用户手动点击「开始识别」
+let pendingAudio=null;
+async function submitAudio(blob,label){
+  const panel=document.getElementById('voice_panel'),localUrl=URL.createObjectURL(blob);
+  const only=document.getElementById('upload_only').checked;
+  pendingAudio={blob,label};
+  panel.style.display='block';
+  panel.innerHTML='<b>🎙 正在上传（暂不识别）：</b>'+esc(label)+'<audio controls src="'+localUrl+'"></audio>'+
+    '<span class="asr-state" id="asr_state">正在校验格式/大小/时长并保存，本次不会调用 ASR…</span>';
+  const fd=new FormData();fd.append('audio',blob,label);fd.append('upload_only','true');
+  try{
+    const r=await fetch('/api/asr',{method:'POST',body:fd});const d=await r.json();
+    if(!r.ok||d.error)throw new Error(d.error||'上传失败');
+    const audioUrl=d.audio_url;
+    panel.innerHTML='<b>🎙 '+(only?'已上传（仅上传模式）':'已上传（待手动识别）')+'：</b>'+esc(d.orig_name||label)+
+      ' · '+Number(d.duration_sec||0).toFixed(1)+'s · '+Number((d.bytes||0)/1024).toFixed(1)+' KB'+
+      '<audio controls src="'+audioUrl+'"></audio>'+
+      '<div id="asr_state">尚未调用 '+esc(d.asr_model)+'；确认账单后手动点击「开始识别」才会发起 ASR。</div>'+
+      '<button class="voice" id="asr_start" onclick="startRecognition()">▶ 开始识别</button>';
+    add('user','<b>🎙 语音已上传（暂未识别）</b>（'+esc(d.orig_name||label)+'）<audio controls src="'+audioUrl+'" style="display:block;margin:8px 0;max-width:100%"></audio>'+
+      '<div style="margin-top:4px">尚未调用 ASR，需手动点击「开始识别」</div>');
+  }catch(e){
+    const s=document.getElementById('asr_state');if(s)s.textContent='上传失败：'+esc(e.message);
+    panel.innerHTML+='<div style="color:#c2410c">上传失败：'+esc(e.message)+'</div>';
+    add('assistant','<span style="color:#c2410c">语音上传失败：</span>'+esc(e.message));
+  }
+}
+async function startRecognition(){
+  if(!pendingAudio)return;
+  const {blob,label}=pendingAudio,panel=document.getElementById('voice_panel');
+  const btn=document.getElementById('asr_start');if(btn)btn.disabled=true;
+  const state=document.getElementById('asr_state');if(state)state.textContent='正在调用 qwen-audio-3.1-asr-flash 识别…';
+  const fd=new FormData();fd.append('audio',blob,label);fd.append('upload_only','false');
+  try{
+    const r=await fetch('/api/asr',{method:'POST',body:fd});const d=await r.json();
+    if(!r.ok||d.error)throw new Error(d.error||'识别失败');
+    const audioUrl=d.audio_url,text=(d.transcript||'').trim();
+    panel.innerHTML='<b>🎙 语音已识别：</b>'+esc(d.orig_name||label)+' · '+esc(d.asr_model)+
+      ' · '+Number(d.duration_sec||0).toFixed(1)+'s<audio controls src="'+audioUrl+'"></audio>'+
+      '<div>识别文字：'+esc(text||'（空）')+'</div>'+
+      '<label class="asr-opt"><input type="checkbox" id="asr_auto" checked> 识别后自动交给主模型处理</label>';
+    add('user','<b>🎙 语音识别结果</b>（'+esc(d.orig_name||label)+'）<audio controls src="'+audioUrl+'" style="display:block;margin:8px 0;max-width:100%"></audio>'+
+      '<div style="margin-top:4px">'+esc(text||'（未识别到文字）')+'</div>');
+    const q=document.getElementById('q');q.value=text;q.focus();
+    if(text && document.getElementById('asr_auto').checked){send();}
+  }catch(e){
+    if(state)state.textContent='识别失败：'+esc(e.message);
+    panel.innerHTML+='<div style="color:#c2410c">识别失败：'+esc(e.message)+'</div>';
+    if(btn)btn.disabled=false;
+    add('assistant','<span style="color:#c2410c">语音识别失败：</span>'+esc(e.message));
+  }
+}
+function ask(text){document.getElementById('q').value=text;send();}
+async function send(){
+  const q=document.getElementById('q');const text=q.value.trim();if(!text&&!files.length)return;
+  q.value='';add('user',esc(text)+(files.length?'（含附件：'+files.map(f=>f.file.name).join('、')+'）':''));
+  let saved=[];
+  if(files.length){const fd=new FormData();files.forEach(f=>fd.append('files',f.file));
+    const r=await fetch('/api/upload',{method:'POST',body:fd});saved=(await r.json()).files.map(x=>x.saved_name);}
+  files=[];document.getElementById('fname').textContent='';document.getElementById('file').value='';
+  const fd=new FormData();fd.append('message',text);fd.append('session_id',sid);fd.append('attachments',JSON.stringify(saved));
+  const m=add('assistant','评测中…');
+  try{
+    const r=await fetch('/api/chat',{method:'POST',body:fd});const d=await r.json();
+    let html=esc(d.answer||'');
+    if(d.trace&&d.trace.length){
+      html+='<details><summary>工具调用轨迹（'+d.trace.length+' 次）</summary>'+d.trace.map(t=>{
+        let imgs=(t.result.match(/\/api\/chart\/[^\"\\]+\.png/g)||[]);
+        return '<div class="tool"><b>'+esc(t.tool)+'</b> '+esc(JSON.stringify(t.args).slice(0,180))+
+          '<pre>'+esc(t.result.slice(0,700))+'</pre>'+imgs.map(u=>'<img class="chart" src="'+u+'">').join('')+'</div>';
+      }).join('')+'</details>';
+    }
+    m.querySelector('.bubble').innerHTML=html;
+  }catch(e){m.querySelector('.bubble').textContent='请求失败：'+e;}
+}
+async function runPipeline(){
+  const m=add('assistant','并发评测中（asyncio.gather）…');
+  try{
+    const r=await fetch('/api/eval/pipeline',{method:'POST'});const d=await r.json();
+    const sections=Object.keys(d).map(k=>{
+      const v=d[k];const imgs=v.chart_url?'<img class="chart" src="'+v.chart_url+'">':'';
+      return '<div class="tool"><b>'+esc(k)+'</b><pre>'+esc(JSON.stringify(v,null,1).slice(0,900))+'</pre>'+imgs+'</div>';
+    }).join('');
+    m.querySelector('.bubble').innerHTML='✅ 三项评测已并发完成并汇总：'+sections;
+  }catch(e){m.querySelector('.bubble').textContent='评测失败：'+e;}
+}
+</script>
+</body>
+</html>

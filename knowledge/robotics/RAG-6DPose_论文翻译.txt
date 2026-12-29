@@ -1,0 +1,582 @@
+RAG-6DPose:利用CAD作为知识库的检索增强6D
+姿态估计
+王宽宁1，傅玉倩2，†，王天宇1，傅彦伟1，梁龙飞3，江玉刚1，薛向阳1
+摘要-准确的6D姿态估计是机器人操作的关键，可以实现抓
+取等任务的精确目标定位。我们提出了RAG-6DPose，这是一种
+检索增强方法，通过集成视觉和几何线索，利用3D CAD模型作
+为知识库。我们的RAG-6DPose大致包含三个阶段:1)通过从多视
+图CAD渲染图像中提取2D视觉特征并附加3D点，构建多模态
+CAD知识库;2)通过ReSPC模块基于当前查询图像从知识库中检
+索相关CAD特征;3)结合检索到的CAD信息，通过检索增强解码
+来改进姿态预测。在标准基准测试和现实世界机器人任务上的
+实验结果证明了我们方法的有效性和鲁棒性，特别是在处理遮
+挡和新视点方面。补充材料可在我们的项目网站上获得:https://
+sressers.github.io/RAG-6DPose。
+I. 简介
+单目6D姿态估计旨在从单个RGB图像中准确预测物
+体的3D位置和方向，这对于机器人抓取和交互等任务至
+关重要。然而，由于诸如遮挡(包括自遮挡)、缺乏物体纹
+理以及合成数据和真实世界数据之间的域差距等因素，
+实现鲁棒的6D姿态估计仍然具有挑战性。
+给定一张查询RGB图像及其对应的三维CAD模型，
+[1]、[2]、[3]等方法将图像作为输入获取目标位姿，而将
+CAD模型单独作为监督信号。我们认为应该积极探索
+CAD中的空间关系和视觉外观等有价值的信息。一些带
+有深度输入的作品[4]，[5]尝试将CAD作为模型的直接输
+入，通过点编码等技术将几何信息带入学习过程。受到
+这些作品的启发，但超越它们，我们建议探索CAD的充
+分使用，不仅通过利用其几何特性，还通过将经常被忽
+视的外观作为模型的输入。图1显示了CAD利用方法的总
+结，突出了我们将视觉和几何信息集成到模型中进行姿
+态估计的早期探索。
+从技术上讲，实现这种集成提出了两个关键挑战:1)
+跨模态差异:视觉特征提取通常在2D中进行，而几何信息
+(例如坐标)自然驻留在3D中，导致
+1 Fudan University, China. 2 INSAIT, Sofia University “St. Kliment Ohridski”, 
+Bulgaria. 3 NeuhHelium Co.,Ltd., China.
+†indicates the corresponding author: Yuqian Fu (yuqian.fu@insait.ai)
+图1。方法比较:先前的工作(a)和(b)使用CAD进行单独的监督或几何输入，而我们
+的(c)探索CAD几何和视觉外观，以增强姿态估计。
+跨模态差距。2)高效的信息检索:并非所有的CAD特征都
+具有同等的相关性，只有与查询图像对应的区域才能有
+效地用于姿态估计。因此，如何动态检索查询图像中最
+有用的特征也是至关重要的。
+为了解决这些挑战，我们引入了RAG-6DPose，这是
+一种利用CAD作为知识库的检索增强姿态估计方法。
+RAG-6DPose遵循结构化的三阶段管道:a)构建多模态知识
+库:鉴于当前模型，例如DINOv2[6]，与3D相比，擅长提
+取2D特征，我们在2D中表示CAD视觉特征，同时保留其
+3D几何属性。具体来说，我们使用DINOv2从CAD渲染
+的多视图图像中提取视觉特征。然后使用深度将这些特
+征映射回3D点。最后，每个点集成视觉特征、坐标和颜
+色，形成丰富的多模态CAD知识库。b)检索CAD信息:这
+一步包括根据RGB输入从知识库中检索相关特征。为了
+实现这一目标，我们引入了ReSPC模块，该模块执行检
+索操作，促进几何和视觉外观信息的提取和融合，从而
+有效地检索最符合输入图像的CAD信息。c)结合检索到
+的CAD进行姿态估计:最后，我们通过检索增强解码将检
+索到的CAD特征集成到最终输出中。
+广泛的结果显示了最先进的(SOTA)性能，证实了集
+成CAD的视觉和几何信息，特别是视觉方面的重要性。
+现实世界的机器人实验进一步证明了我们的方法在物体
+抓取方面的应用。
+arXiv:2506.18856v1 [cs.]CV] 2025年6月23日
+
+II. 相关工作
+6D姿态估计。目前的姿态估计方法大致可以分为基于
+直接回归的方法和基于2D-3D对应的方法，每种方法都
+有不同的核心概念和方法。基于直接回归的方法使用端
+到端模型直接回归6D位姿参数。例如，PoseCNN[1]使
+用CNN从输入的RGB图像回归3D平移和旋转。其他值
+得注意的方法包括PoseNet[7]、GDRNet[8]和MRCNet[2]。
+通常，这些方法包括提取图像特征和预测6D姿势的单
+一阶段，尽管有些方法，如MRCNet，通过多尺度残差
+相关合并了一个额外的阶段来进行精细的姿势估计。
+与基于直接回归的方法不同，基于2D-3D对应的方
+法[9]、[10]、[11]提出建立二维图像像素与三维模型点
+之间的对应关系，采用PnP-RANSAC[12]等算法求解位
+姿。这种类型可以进一步分为稀疏对应方法和密集对应
+方法:稀疏方法，如PVNet[9]，使用关键点连接2D和3D
+特征，效率高，但对关键点检测敏感。密集方法的旗舰
+示例包括Pix2Pose [10]， SurfEmb [11]， DPODv2[13]。
+通常情况下，SurfEmb[11]以自监督的方式在2D像素和
+3D CAD点之间建立密集对应关系，与之前的监督2D-
+3D对应方法相比，实现了显著改进。
+根据CAD的使用情况，我们也可以将这些方法分为:
+a)仅使用CAD进行监督的方法，大多数基于回归的方法
+[1]，[8]属于这一类;b)明确地将CAD几何作为输入来学
+习空间几何关系的方法，例如设计良好的2D-3D对应方
+法[11]，3D-3D对应方法[4]，[14]等。与之前的作品相
+比，我们的RAG-6DPose功能集CAD几何形状和视觉外
+观于一体，更符合人类直观的视觉感知。
+检索增广生成。检索增广生成(RAG)[15]已被证明可以
+通过减轻诸如不透明推理等问题来提高大型语言模型
+(llm)的性能，特别是在知识密集型任务中。在该框架中，
+预训练的模型充当参数记忆，而外部非参数记忆(例如
+维基百科的密集向量索引)提供可搜索的知识，实现比
+传统模型更先进的性能。RAG技术现在正在扩展到文本
+b[16]之外。例如，RA-CLIP[17]通过检索相关的图像-文
+本对来增强对比语言-图像训练，RealRAG[18]和
+Domain-RAG[19]利用检索到的图像来改进文本到图像
+的生成结果。应用也扩展到多模式工业任务b[20]，显
+示出RAG超越传统NLP的多功能性。在本文中，我们探
+索了一种有效的6D姿态估计检索增强方法，特别是利
+用3D CAD模型。
+III. 方法学
+任务制定。给定一个RGB图像I和一个目标物体的三维
+CAD模型M, 6D姿态估计需要使用CAD模型M估计图像I
+中物体实例的姿态p的方法。
+A. 框架概述
+初步。考虑到SurfEmb[11](一种典型的基于2D-3D对应
+的姿态估计器)先前的SOTA性能，我们按照与SurfEmb
+类似的管道建立了我们的方法。具体来说，SurfEmb包
+含一个编码器-解码器架构，用于从图像(查询，Fq))中
+提取特征，以及一个Siren MLP模块[21]，用于从CAD
+(关键，Fk))中提取几何形状，即点云特征。在训练阶段，
+使用查询图像特征Fq和关键CAD几何特征Fk进行对比学
+习——最大化相应二维像素与三维点之间的相似性。在
+部署阶段，使用Fq、Fk来预测最终的姿态。
+我们继承了SurfEmb的基本模块和对比学习，同时
+做了一些明显的改进:1)我们构建了一个丰富的多模态
+CAD知识库，并通过检索增强的思想将其纳入到普通的
+编码器-解码器体系结构中;2)我们还将三维CAD多模态
+特征与CAD点相结合，使最终生成的关键CAD特征更
+加全面;3)此外，我们将DINOv2引入到编码器中，而不
+是仅仅使用CNN来提取图像的关键特征。
+我们的ragg - 6dpose的整体。图2提供了我们方法的说明，
+主要包括三个阶段。1)构建多模态CAD知识库:对于
+CAD模型M，此步骤的目的是同时提取M的视觉和几何
+信息。通常，视觉信息是在二维空间中通过从多个渲染
+图像中提取特征获得的，即离线登录，而几何信息是在
+三维空间中传递的，即每个点的坐标和颜色。这一步产
+生了多模态CAD知识库Fb。2)检索CAD信息:该步骤将基
+于2D物体检测的裁剪图像作为输入，使用编码器(cnn和
+DINOv2)生成特征Fg
+c，Fi。其中Fg
+c表示单个CNN单独生
+成的特征，Fi表示CNN与DINOv2合并生成的特征。然
+后我们提出的检索模块ReSPC以二维图像特征Fg
+c、Fi和
+CAD知识库Fb作为输入，生成检索到的CAD特征Fr。3)
+结合检索CAD进行姿态估计:该步骤解码连接的Fr和Fi，
+生成解码的查询特征Fq。将多模态CAD知识特征Fb与
+CAD点进行融合和嵌入，得到关键特征Fk。生成查询图
+像特征Fq和关键CAD特征Fk后，在SurfEmb之后，在训
+练过程中进行对比学习，得到Lcon，而部署则实现姿态
+预测。
+
+图2.。方法架构。左侧部分提供了“构建多模态CAD知识库”的概述。特别是，我们有两个过程，“检索CAD信息”和“结合检索CAD进行姿态估计”来利用知识库Fb。
+对角线虚线分隔了这两个过程，在我们的方法中突出了它们不同的功能。
+B. 离线多模态知识库构建
+为了有效地从给定的CAD M中提取视觉和几何信
+息，我们提出了不同的处理方法。如图2所示，我们的
+方法不是直接从CAD模型中提取特征，而是首先从多
+个视点进行渲染，形成多视图RGBD图像{Ii}m
+i=1，然后
+采用DINOv2[6]提取该特定对象的每个视图的视觉外观
+特征，形成Fv (i)∈RHv×W v×D v，其中Hv，Wv和Dv分别
+为特征图的高度和宽度，Dv为特征维数。然后通过插值
+对每个特征图进行上采样，以匹配原始图像分辨率:
+之后，这些多视图图像特征与渲染的深度图一起映射回
+3D CAD空间。这种从2D到3D的重投影，灵感来自于最
+近的方法[22]、[23]、[24]。为了使渲染视图和3D CAD
+对齐，我们转换每个渲染的深度图Id(i) 
+视点云Pd (i)，每个点对应二维空间中的一个像素。对于
+CAD模型中含有Np点的三维点云中的每个采样点pk，我
+们识别Pd (i)中最近的点pdj:
+允许Fev(i)中每个像素的特征向量为 
+直接分配到相应的CAD点。为了确保全面覆盖，我们
+从多个视点Fev(i)进行采样，并对所有视点上每个CAD
+点的特征向量进行平均，从而得到一个视觉特征集Fp = 
+{Fp(pk)}k=1Np。
+为了最终整合2D视觉和3D几何，对于每个点pk，
+我们将其位置，颜色和视觉特征连接起来。请注意，
+3D坐标是用3D位置编码表示的。这就引出了多模态知
+识库Fb。
+C. 检索CAD信息
+给定多模态CAD知识库Fb和输入图像I，检索步骤
+主要由我们的ReSPC模块完成。如图3所示，ReSPC模
+块由Self-attention、PointNet[25]和Cross-attention组成，
+具体如下:
+自我关注。我们将特定对象的CAD知识库Fb输入到我
+们设计的多头自我关注模块中。它计算所有特征元素
+之间的关系，捕获全局上下文和局部细节。为了进一
+步处理数据，我们在注意力模块中应用一个线性层，
+在保留关键信息的同时，降低点维数以实现高效计算。
+PointNet。我们使用ResNet34从查询图像I中提取维度为
+Dg的全局外观特征Fg∈R1×D g，并将这些特征复制形
+成Fg
+c，作为PointNet有效处理多模态知识库的指导。然
+后，我们将Fg
+c与Fsa连接起来，并将它们馈送到我们的
+PointNet[25]中，[25]由多层Conv1d、规范化和激活函
+数组成，
+它有助于从知识库中提取几何信息，同时还可以捕获
+输入特征序列中的局部依赖关系，并通过归一化确保
+更稳定的训练。通过自我关注和PointNet，Fpn丰富了捕
+获CAD模型的外观和几何形状的细粒度特征。
+交叉注意。为了从RGB图像中提取特征，我们使用了
+DINOv2[6]和ResNeXt[26]。然后将两个编码器的输出
+特征连接起来，用作Fi。在训练过程中，我们冻结了
+DINOv2的参数以节省计算资源。知识库的构建和图像
+特征的提取都采用了DINOv2。
+
+图3.。ReSPC模块体系结构。该模块以CAD知识库Fb和图像特征作为输入，输出检
+索到的特征Fr。左边部分说明了我们如何使用编码器提取图像特征。中间部分演示
+了注意力机制和PointNet如何处理Fb。右部分详细介绍了交叉注意的功能，说明了
+从CAD模型的外观和几何形状中提取特征Fpn的核心检索过程。
+因此，它们自然会共享一致的特征表示，促进更有效的
+信息交互。为了有效地利用图像特征检索CAD知识库，
+我们引入了一个多头交叉关注模块。
+其中Fi作为查询，Fpn作为注意机制的键和值。其过程如
+图3所示。该模块通过注意力测量Fi和Fpn之间的相似性。
+此外，它通过将Fpn中的几何信息整合到检索过程中来增
+强信息交互，从而实现更准确、更稳健的匹配。借助
+DINOv2对查询图像和CAD知识库的鲁棒特性，Fr通过我
+们的ReSPC模块捕获与查询图像相关的CAD模型的有效
+视觉外观和几何属性。
+D. 结合检索CAD进行姿态估计
+查询特征提取。通过ReSPC模块获得的检索特征Fr与图像
+特征Fi一起连接并馈送到两个解码器中。如图2所示，我
+们使用两个解码器:一个解码查询特征Fq，结构为U-Net
+[27]，另一个解码掩码概率。
+关键特征提取。该模块以点云形式和多模态知识库从
+CAD模型M中提取关键特征Fk。给定CAD知识库中可学习
+的特征Fb
+′copied(Fb固定)，对于特定姿态渲染坐标图像中
+的每个坐标或M中的每个3D点pj，我们在Fb
+′中找到相应
+3D坐标中最近的点(基于3D空间距离)，并从Fb '中为其分
+配相关的特征向量fj。使用Siren[21]层Sg、Sv和Si，然后
+我们计算关键特征如下:
+所有这些fk表单的集合Fk。
+训练:对比学习。查询由解码后的特征组成Fq。在训练过程
+中，对应于
+ground truth的渲染可见对象坐标的关键特征Fk被视为正特
+征，而那些从对象模型表面均匀采样的特征被视为负特
+征。利用掩码解码器的掩码概率来隔离输入图像内属于
+目标物体的像素，允许这些像素在渲染的可见物体坐标
+图和解码的查询特征Fq中进行采样，从而形成正的查询键
+对。最后，针对解码器输出Fq在对比学习中对Fk进行优化。
+这个过程提高了2D和3D特征之间的一致性。
+训练:Loss Function。在掩码解码器中，最后一层输出单
+个通道，并应用Sigmoid函数获得逐像素分割结果。我们
+利用L1损耗Lm来完成分割任务。对于特征解码器输出，
+我们采用InfoNCE [28] lossLcon进行对比学习。点pi对应像
+素坐标ci。
+式中qi = Fq(ci)， ki+ = Fk(pi)， kj−= Fk(pj)， j j = i，组合
+损失函数定义为:
+其中α是一个加权因子，用来平衡分割和对比学习的贡献。
+部署:姿态估计和细化。在推理过程中，我们获得解码后
+的查询特征Fq，并从CAD中生成关键特征Fk。对于姿态估
+计，将查询特征与掩码结合，并与关键特征进行比较，
+形成相似矩阵。基于相似性对2D-3D对应进行采样，使用
+PnP-RANSAC[29]，[12]进行姿态估计。训练损失分数有
+助于评估和选择最佳姿势假设，然后通过最大化对应分
+数来改进该假设，以生成最终的预测。
+IV. 实验图
+A. 实验设置
+数据集。我们在广泛的数据集上评估了我们的方法的有
+效性，包括具有挑战性的LM-O[30]、YCB-V[1]、IC-BIN
+[31]、HB[32]和td - l[33]数据集。这些数据集具有多个密
+集杂乱的刚性物体，具有有限的纹理和明显的遮挡，提
+供了全面而严格的评估，充分验证了我们方法的竞争力。
+模型细节。我们使用预先训练好的DINOv2-Base和
+ResNeXt-101 32x8d作为主干模型。我们的方法在RGB-
+only输入和RGB-D输入两种情况下都进行了测试，目标对
+象的CAD模型在两种情况下都可用。对于2D图像的检测，
+使用了BOP [34] Challenge 2023的默认检测方法。在构建
+多模态CAD知识库阶段，我们遵循CNOS[35]的视角选择
+策略，为每个对象选择视角，并为每个视图绘制相应的
+图像。在编码器-解码器阶段
+
+首先在对象周围裁剪输入图像，将大小调整为224×224，
+并进行规范化。
+Training Details。RAG-6DPose模型经过训练，可以在LM-
+O、TUD-L、IC-BIN、HB和YCB-V数据集上收敛。LM-O、
+IC-BIN、HB和YCB-V使用合成图像，TUD-L使用合成和
+真实图像来评估模型在混合域场景下的性能。我们使用固
+定学习率为3e-5的Adam优化器。实验分别在RTX A6000 
+gpu和RTX 3090 gpu上进行。
+评估。为了进行评估，我们使用了BOP挑战中常用的平均
+召回率指标。平均召回率是基于不同误差函数的三个指标
+的平均值:VSD(可见表面差异)，MSSD(最大对称感知表面
+距离)和MSPD(最大对称感知投影距离)，如工作[36]所述。
+B. 对比结果
+为了全面展示我们提出的方法的优势，我们将我们的
+RAG-6DPose模型与各种先前的最先进的方法进行了比较。
+请注意，对于我们的模型，我们只对一个数据集上的所有
+对象训练一个模型，而一些竞争对手，例如DPODv2[13]和
+NCF[37]需要为不同的对象训练几个不同的模型。
+表1 
+与最先进的基于RGB的方法比较 
+BOP基准。我们报告了LM-O、IC-BIN、TUD-L、HB和YCB-V数据集的平均召回率
+(%)。P.E.表示n个对象数据集的姿态估计器的数量。
+基于RGB的姿态估计结果。主要结果显示在Tab中。总体
+而言，我们的方法在五个数据集上优于所有竞争对手，在
+LM-O等严重遮挡的数据集上效果特别好。与需要为每个
+对象单独建立模型的方法不同，RAG-6DPose只需要一个
+模型，在保留一小部分对象特定参数的同时，在所有对象
+之间共享参数。尽管有这样的设置，它仍然优于其他方法。
+与SurfEmb[11]相比，我们在5个数据集上的平均召回率提
+高了3.6%，显示出显著且一致的性能提升。我们的方法在
+LM-O和YCB-V数据集上也优于最近的竞争最先进的
+MRCNet方法[2]，该方法使用渲染和比较策略，在LM-O上
+的明显优势为1.5%。这一显著的改进验证
+了模型中多模态CAD知识库的有效集成，并突出了我们引
+入的新模块的有效性。
+基于RGB-D的姿态估计结果。我们采用ICP[43]算法对姿态
+估计进行细化。使用RGB-D输入(见表1)。II)，我们的RAG-
+6DPose比以前的结果显示出显着的改进(表1)。我们也优于
+其他使用深度细化的基于rgb的方法。
+表二 
+基于RGBD和深度细化的BOP基准方法比较。我们以%为单位报告平均召回率 
+在LM-O, IC-BIN和TUD-L数据集上。
+2D-3D对应方法的比较。如表1和表2所示，我们的方法优
+于基于2D-3D对应的方法，如DPOPv2[13]和SurfEmb[11]。
+这种改进是由于我们的方法能够检索CAD知识特征中的外
+观特征。通过利用这一检索过程，我们的方法有效地提高
+了姿态估计的精度，特别是在LM-O数据集上具有复杂遮
+挡的挑战性场景中。
+每个对象基于rgb方法的结果。为了进一步研究我们的方法
+的性能，我们还分析了LM-O数据集中每个对象的结果。
+具体来说，我们使用e作为姿态估计误差，并将姿态误差阈
+值θe设置为5和10，这是细粒度评估的最小两个阈值。如果
+计算出的姿态误差e满足e<θ e，则认为一个姿态是正确的。
+我们使用ARMSPeD来表示基于MSPD作为姿态误差函数的
+召回率。每个对象的最终召回率报告在Tab中。iii .;将我们
+的RAG-6DPose与CDPNv2、SurfEmb和MRCNet进行比较，
+我们观察到我们的方法在大多数对象上取得了最好的结果。
+表三 
+ARMSPe比较结果 
+D用RGB方法对bop 
+使用姿势误差阈值θe =5和θe =10的基准测试。“dri .”意思是“司钻”班，“e.b.”。和
+“h.p.”。表示“蛋盒” 
+和“直升机”类。
+C. 定性结果
+如图4所示，我们在具有挑战性的场景中测试了
+SurfEmb和我们的RAG-6DPose
+
+图4。定性比较。(a)和(b)部分展示了LM-O和YCB-V数据集的不同场景。每个部分
+显示三张图像(从左到右):原始RGB图像(带有物体的地面真态注释)，SurfEmb结果
+和RAG-6DPose结果。这个对比强调了RAG-6DPose在处理高度遮挡场景时的有效
+性。
+LM-O和YCB-V数据集。在图4(a)中，SurfEmb与涉及前
+景和背景的复杂遮挡作斗争，导致姿态估计较差。在图4
+(b)中，SurfEmb在可以从可见边缘推断物体时有所改进，
+但仍然面临严重遮挡的困难。相比之下，RAG-6DPose提
+供更准确的姿态估计，并在复杂环境中保持鲁棒性。
+D. 消融研究
+如Tab所示。第四，我们对LM-O进行了消融研究，
+以评估我们提出的模块的有效性。我们将实验分为全尺
+寸烧蚀和小尺寸烧蚀。在全尺寸消融中，模型在整个数
+据集上进行训练，而在缩小尺寸消融中，模型在包含完
+整数据集十分之一的子集上进行训练，直到误差稳定。
+表iv 
+烧蚀实验。使用LM-O数据集中的RGB图像作为输入。“ar”表示平均召回率。
+设置。对于全尺寸消融，我们进行了5次实验，如Tab所示。IV.
+在“−3D CAD Features”(第2行)中，我们删除了CAD知识库Fb
+和ReSPC模块。在“−DINOMLP”(第3行)中，我们删除了CAD
+知识库Fb
+′的可学习副本。这就只留下了mlp处理的关键特征的3D
+坐标，
+图5。机器人实验设置。左:该装置的第三人称视角。第一人称相机捕捉RGB图像观
+察。我们展示了来自LM-O和YCB-V数据集的不同3D打印对象和一支笔，所有这些
+都在我们的实验中使用。右图:我们在实验中展示了“2级”(即更具挑战性)的任务。
+我们提出了“取放笔”任务(I)和“移动猿”任务(II)。左下角显示了从观察到的图
+像输入中获得的预测物体姿态。
+类似于SurfEmb，完全依赖于几何信息。在“C.A.”“融
+合→卷积融合”(第4行)，我们用一个基于卷积的模块取
+代了交叉注意，就像[44]一样，它只是融合了连接的输
+入，而不需要检索。在“C.A.“融合→Avg”(第5行)，
+我们用一种简单的融合方法取代了交叉注意，该方法计
+算Fi和Fpn的平均值。在“ResNet34→Avg”(第6行)中，我
+们将ResNet34提取的全局特征替换为ResNeXt特征的平
+均值。对于缩减尺度的消融，我们进行了3次实验。在
+“点网→MLP”中，我们用MLP代替了点网。在“- 
+ResNeXt”中，我们删除了ResNeXt。最后，在“−Fp”
+中，我们删除了知识库Fb中的视觉特征Fp。
+结果。Tab。IV给出了我们的结果。烧蚀实验验证了我
+们设计的有效性。值得注意的是，“- 3D CAD Features”
+显示平均召回率显着下降，强调检索详细的CAD视觉和
+几何信息的重要性。整合CAD视觉外观特征的“-
+DINOMLP”和“−Fp”demonstrate都增强了模型学习稳
+健的2D-3D对应关系的能力。此外，“C.A.融合→卷积
+融合”，“C.A.”Fusion→Avg”，“ 点网→MLP” 和
+“ResNet34→Avg”显示了我们的ReSPC模块中各个组件
+的有效性。最后，“−ResNeXt”表明，将使用冻结参数
+DINOv2检索到的特征结合到解码过程中会产生良好的结
+果，这表明我们的检索方法是有效的。
+E. 机器人实验
+设置。我们的实验设置如图5所示。我们的模型部署在
+NVIDIA RTX 6000 Ada Generation GPU上，从RealSense 
+D435相机捕获的RGB图像中估计物体的姿态。我们使用
+了一个配备了三根手指的Kinova Gen2机械手臂。实验利
+用LM-O和YCB-V数据集的对象，灵感来自家庭服务和
+工业应用。
+
+表五 
+机器人实验结果。我们报告了5个任务中每个任务的rag - 6d10次试验的成功率。
+任务描述。我们将任务分为两个难度级别。一级任务
+包括直接抓取桌子上的特定物体，即“抓砖”、“抓
+杯”和“抓蛋盒”。由于遮挡和所需的高精度，2级任
+务更具挑战性，并且需要对两个物体的姿势进行顺序
+估计才能完成任务，如图5所示。第一个二级任务名为
+“取放笔”(Pick and Place Pen)，涉及将插入砖块中心
+孔中的笔(不包括在数据集中)握在手里，并将其放入相
+邻的杯子中，这需要对砖块和杯子进行准确的姿势估
+计，以指导笔的取放动作。第二个任务被称为“移动
+猿猴”，需要抓住一只被喷壶部分遮挡的猿猴，并将
+其移动到喷壶的喷嘴前，因此需要对猿猴和喷壶进行
+精确的姿势估计。
+我们为对象模型使用预定义的抓取策略，并通过
+将其与估计的对象姿势相结合，将这些抓取姿势转换
+为机器人框架以进行运动规划。我们的评估指标侧重
+于任务成功率。对于1级任务，成功被定义为成功抓取
+而不掉落物体。对于2级任务，成功与否取决于任务是
+否按照规定的要求完美完成。对于每个任务，我们重
+复实验10次。在重复的实验中，我们将物体放置和场
+景设置的其他方面随机化，以增加设置的多样性。
+结果。1级和2级任务的结果显示在Tab中。V.我们的方
+法实现了高度精确的姿态估计，特别是获得了2级任务
+的精确抓取姿态。结果证明了我们的方法在现实世界
+部署中的有效性。
+V. 结论
+在本文中，我们引入了一种新颖的ragg启发方法，
+ragg - 6dpose，用于从输入RGB图像中估计6D姿态。
+我们的方法旨在利用3D CAD模型中的多模态信息，特
+别是视觉外观，这在以前的工作中很少被探索。从技
+术上讲，我们的方法包括三个关键步骤:建立多模态
+CAD知识库，检索相关的CAD信息，并将检索到的信
+息合并到姿态估计中。通过RGB和RGB- d输入进行的
+大量实验，以及定量评估、消融研究、可视化和详细
+分析，证明了我们的方法在解决6D姿态估计的挑战性
+任务方面的有效性和鲁棒性。此外，现实世界的机器
+人实验验证了我们的方法在物体抓取方面的成功应用，
+进一步突出了其实用性。
+参考文献
+[1] Y. Xiang, T. Schmidt, V. Narayanan, and D. Fox, “Posecnn: A 
+convolutional neural network for 6d object pose estimation in cluttered 
+scenes,” ArXiv, 2017. 
+[2] Y. Li, Y. Mao, R. Bala, and S. Hadap, “Mrc-net: 6-dof pose estimation 
+with multiscale residual correlation,” ArXiv, 2024. 
+[3] Z. Li, G. Wang, and X. Ji, “Cdpn: Coordinates-based disentangled pose 
+network for real-time rgb-based 6-dof object pose estimation,” 2019 
+IEEE/CVF International Conference on Computer Vision (ICCV), 
+2019. 
+[4] H. Li, J. Lin, and K. Jia, “Dcl-net: Deep correspondence learning 
+network for 6d pose estimation, ” in European Conference on 
+Computer Vision, 2022. 
+[5] H. Jiang, Z. Dang, S. Gu, J. Xie, M. Salzmann, and J. Yang, “Center-
+based decoupled point cloud registration for 6d object pose 
+estimation,” 2023 IEEE/CVF International Conference on Computer 
+Vision (ICCV), 2023. 
+[6] M. Oquab, T. Darcet, T. Moutakanni, H. Q. Vo, M. Szafraniec, V. 
+Khalidov, P. Fernandez, D. Haziza, F. Massa, A. El-Nouby, M. As-sran, 
+N. Ballas, W. Galuba, R. Howes, P.-Y. B. Huang, S.-W. Li, I. Misra, M. 
+G. Rabbat, V. Sharma, G. Synnaeve, H. Xu, H. J´egou, J. Mairal, P. 
+Labatut, A. Joulin, and P. Bojanowski, “Dinov2: Learning robust 
+visual features without supervision,” ArXiv, 2023. 
+[7] A. Kendall, M. K. Grimes, and R. Cipolla, “Posenet: A convolutional 
+network for real-time 6-dof camera relocalization,” 2015 IEEE Inter-
+national Conference on Computer Vision (ICCV), 2015. 
+[8] G. Wang, F. Manhardt, F. Tombari, and X. Ji, “Gdr-net: Geometry-
+guided direct regression network for monocular 6d object pose esti-
+mation,” 2021 IEEE/CVF Conference on Computer Vision and Pattern 
+Recognition (CVPR), 2021. 
+[9] S. Peng, Y. Liu, Q.-X. Huang, H. Bao, and X. Zhou, “Pvnet: Pixel-wise 
+voting network for 6dof pose estimation,” 2019 IEEE/CVF Conference 
+on Computer Vision and Pattern Recognition (CVPR), 2018. 
+[10] K. Park, T. Patten, and M. Vincze, “Pix2pose: Pixel-wise coordinate 
+regression of objects for 6d pose estimation,” 2019 IEEE/CVF Inter-
+national Conference on Computer Vision (ICCV), 2019. 
+[11] R. L. Haugaard and A. G. Buch, “Surfemb: Dense and continuous 
+correspondence distributions for object pose estimation with learnt 
+surface embeddings, ” 2022 IEEE/CVF Conference on Computer 
+Vision and Pattern Recognition (CVPR), 2021. 
+[12] M. A. Fischler and R. C. Bolles, “Random sample consensus: a 
+paradigm for model fitting with applications to image analysis and 
+automated cartography,” Communications of the ACM, 1981. 
+[13] I. S. Shugurov, S. Zakharov, and S. Ilic, “Dpodv2: Dense 
+correspondence-based 6 dof pose estimation,” IEEE Transactions on 
+Pattern Analysis and Machine Intelligence, 2021. 
+[14] H. Gan, L. Wang, Y. Su, W. Ruan, and X. Jiao, “Prior-information-
+guided corresponding point regression network for 6d pose estima-
+tion,” Comput. Graph., 2024. 
+[15] P. Lewis, E. Perez, A. Piktus, F. Petroni, V. Karpukhin, N. Goyal, H. 
+Kuttler, M. Lewis, W. tau Yih, T. Rockt¨aschel, S. Riedel, and D. Kiela, 
+“Retrieval-augmented generation for knowledge-intensive nlp tasks,” 
+ArXiv, 2020. 
+[16] X. Zheng, Z. Weng, Y. Lyu, L. Jiang, H. Xue, B. Ren, D. Paudel, N. 
+Sebe, L. Van Gool, and X. Hu, “Retrieval augmented generation and 
+understanding in vision: A survey and new outlook,” arXiv preprint, 
+2025. 
+[17] C.-W. Xie, S. Sun, X. Xiong, Y. Zheng, D. Zhao, and J. Zhou, “Ra-
+clip: Retrieval augmented contrastive language-image pre-training, ” 
+2023 IEEE/CVF Conference on Computer Vision and Pattern 
+Recognition (CVPR), 2023. 
+[18] Y. Lyu, X. Zheng, L. Jiang, Y. Yan, X. Zou, H. Zhou, L. Zhang, and X. 
+Hu, “Realrag: Retrieval-augmented realistic image generation via self-
+reflective contrastive learning,” arXiv preprint, 2025. 
+[19] Y. Li, X. Qiu, Y. Fu, J. Chen, T. Qian, X. Zheng, D. P. Paudel, Y. Fu, 
+X. Huang, L. Van Gool et al. , “Domain-rag: Retrieval-guided 
+compositional image generation for cross-domain few-shot object 
+detection,” arXiv preprint, 2025. 
+[20] M. Riedler and S. Langer, “Beyond text: Optimizing rag with multi-
+modal inputs for industrial applications,” 2024. 
+[21] V. Sitzmann, J. N. P. Martel, A. W. Bergman, D. B. Lindell, and G. 
+Wetzstein, “Implicit neural representations with periodic activation 
+functions,” ArXiv, 2020.
+
+[22] Y. Wang, Z. Li, M. Zhang, K. R. Driggs-Campbell, J. Wu, F.-F. Li, and 
+Y. Li, “D3fields: Dynamic 3d descriptor fields for zero-shot 
+generalizable robotic manipulation,” ArXiv, vol. abs/2309.16118, 2023. 
+[23] A. Caraffa, D. Boscaini, A. Hamza, and F. Poiesi, “Freeze: Training-free 
+zero-shot 6d pose estimation with geometric and vision foundation 
+models,” 2023. 
+[24] W. Huang, C. Wang, R. Zhang, Y. Li, J. Wu, and L. Fei-Fei, “Voxposer: 
+Composable 3d value maps for robotic manipulation with language 
+models,” ArXiv, 2023. 
+[25] C. Qi, H. Su, K. Mo, and L. J. Guibas, “Pointnet: Deep learning on point 
+sets for 3d classification and segmentation,” 2017 IEEE Conference on 
+Computer Vision and Pattern Recognition (CVPR), 2016. 
+[26] S. Xie, R. B. Girshick, P. Doll´ar, Z. Tu, and K. He, “Aggregated resid-
+ual transformations for deep neural networks,” 2017 IEEE Conference 
+on Computer Vision and Pattern Recognition (CVPR), 2016. 
+[27] O. Ronneberger, P. Fischer, and T. Brox, “U-net: Convolutional 
+networks for biomedical image segmentation,” ArXiv, 2015. 
+[28] A. van den Oord, Y. Li, and O. Vinyals, “Representation learning with 
+contrastive predictive coding,” ArXiv, 2018. 
+[29] V. Lepetit, F. Moreno-Noguer, and P. Fua, “Ep n p: An accurate o (n) 
+solution to the p n p problem,” International journal of computer vision, 
+2009. 
+[30] E. Brachmann, A. Krull, F. Michel, S. Gumhold, J. Shotton, and C. 
+Rother, “Learning 6d object pose estimation using 3d object 
+coordinates,” in European Conference on Computer Vision, 2014. 
+[31] A. Doumanoglou, R. Kouskouridas, S. Malassiotis, and T. -K. Kim, 
+“Recovering 6d object pose and predicting next-best-view in the 
+crowd, ” 2016 IEEE Conference on Computer Vision and Pattern 
+Recognition (CVPR), 2015. 
+[32] R. Kaskman, S. Zakharov, I. S. Shugurov, and S. Ilic, “Homebreweddb: 
+Rgb-d dataset for 6d pose estimation of 3d objects,” 2019 IEEE/CVF 
+International Conference on Computer Vision Workshop (ICCVW), 
+2019. 
+[33] T. Hodan, F. Michel, E. Brachmann, W. Kehl, A. G. Buch, D. Kraft, B. 
+Drost, J. Vidal, S. Ihrke, X. Zabulis, C. Sahin, F. Manhardt, F. Tombari, 
+T.-K. Kim, J. Matas, and C. Rother, “Bop: Benchmark for 6d object 
+pose estimation,” ArXiv, 2018. 
+[34] T. Hodan, M. Sundermeyer, Y. Labbe, V. N. Nguyen, G. Wang, E. 
+Brachmann, B. Drost, V. Lepetit, C. Rother, and J. Matas, “Bop 
+challenge 2023 on detection, segmentation and pose estimation of seen 
+and unseen rigid objects,” 2024. 
+[35] V. N. Nguyen, T. Hodan, G. Ponimatkin, T. Groueix, and V. Lepetit, 
+“Cnos: A strong baseline for cad-based novel object segmentation,” 
+2023 IEEE/CVF International Conference on Computer Vision Work-
+shops (ICCVW), 2023. 
+[36] T. Hodan, M. Sundermeyer, B. Drost, Y. Labb´e, E. Brachmann, F. 
+Michel, C. Rother, and J. Matas, “Bop challenge 2020 on 6d object 
+localization,” ArXiv, 2020. 
+[37] L. Huang, T. Hodan, L. Ma, L. Zhang, L. Tran, C. D. Twigg, P.-C. Wu, J. 
+Yuan, C. Keskin, and R. Wang, “Neural correspondence field for object 
+pose estimation,” in European Conference on Computer Vision, 2022. 
+[38] Y. Labb’e, J. Carpentier, M. Aubry, and J. Sivic, “Cosypose: 
+Consistent multi-view multi-object 6d pose estimation,” in European 
+Conference on Computer Vision, 2020. 
+[39] Y. Di, F. Manhardt, G. Wang, X. Ji, N. Navab, and F. Tombari, “So-
+pose: Exploiting self-occlusion for direct 6d pose estimation, ” 2021 
+IEEE/CVF International Conference on Computer Vision (ICCV), 2021. 
+[40] P. Castro and T.-K. Kim, “Crt-6d: Fast 6d object pose estimation with 
+cascaded refinement transformers, ” 2023 IEEE/CVF Winter Confer-
+ence on Applications of Computer Vision (WACV), 2022. 
+[41] Y. Hu, P. Fua, and M. Salzmann, “Perspective flow aggregation for data-
+limited 6d object pose estimation, ” in European Conference on 
+Computer Vision, 2022. 
+[42] D. Maji, S. Nagori, M. Mathew, and D. Poddar, “Yolo-6d-pose: 
+Enhancing yolo for single-stage monocular multi-object 6d pose 
+estimation,” 2024 International Conference on 3D Vision (3DV), 2024. 
+[43] S. Rusinkiewicz and M. Levoy, “Efficient variants of the icp algo-
+rithm, ” Proceedings Third International Conference on 3-D Digital 
+Imaging and Modeling, 2001. 
+[44] S. Ren, Y. Zeng, J. Hou, and X. Chen, “Corri2p: Deep image-to-point 
+cloud registration via dense correspondence, ” IEEE Transactions on 
+Circuits and Systems for Video Technology, 2022.

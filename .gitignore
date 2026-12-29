@@ -1,0 +1,36 @@
+# 密钥与环境配置：严禁入库
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+.streamlit/secrets.*.toml
+
+# 虚拟环境与打包产物（严禁上传）
+.venv/
+.venv-*/
+venv/
+env/
+*.tar.gz
+*.zip
+.pytest_cache/
+
+# 录音、上传文件与运行时产物（严禁上传）
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.flac
+uploads/
+static/chart_*.png
+static/sandbox_*.png
+static/robotics/*.png
+data/tless/
+__pycache__/
+*.pyc
+*.log
+logs/
+
+# 系统/编辑器
+.DS_Store
+.vscode/
+.idea/
