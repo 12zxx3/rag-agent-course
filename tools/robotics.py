@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """期末课题专用工具包：RAG-6DPose / 6D 物体位姿估计复现评测助手。
 
-面向张暄旋的硕士课题（T-LESS 数据集上复现 RAG-6DPose，SurfEmb 为基线），
+面向硕士课题（T-LESS 数据集上复现 RAG-6DPose，SurfEmb 为基线），
 把 PPT 第 7 页三项未完成评测落成可真实运行的 Function Call：
   1) 真值误差统计   -> parse_gt_and_pred / pose_error_stats
   2) 初始/精修对比  -> compare_poses
@@ -471,7 +471,7 @@ def bop_evaluate(gt_path: str = "", pred_path: str = "",
 
 
 def paper_rag(query: str = "", top_k: int = 4) -> str:
-    """检索课题知识库（RAG-6DPose 论文翻译 + 张暄旋复现进展 PPT），Grep 零额外费用。"""
+    """检索课题知识库（RAG-6DPose 论文翻译 + 复现进展 PPT 文本），Grep 零额外费用。"""
     kb = KNOWLEDGE_DIR / "robotics"
     if not kb.exists():
         return json.dumps({"error": "课题知识库不存在"}, ensure_ascii=False)
@@ -556,7 +556,7 @@ def build_robotics_registry(base_registry=None):
         bop_evaluate,
     )
     r.register(
-        "paper_rag", "Grep 检索课题资料库：RAG-6DPose 论文翻译与张暄旋复现进展 PPT",
+        "paper_rag", "Grep 检索课题资料库：RAG-6DPose 论文翻译与复现进展 PPT 文本",
         {"type": "object", "properties": {
             "query": {"type": "string", "description": "检索问题或关键词"},
             "top_k": {"type": "integer", "description": "返回片段数，默认4"}},

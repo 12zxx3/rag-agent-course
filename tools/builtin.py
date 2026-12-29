@@ -20,12 +20,15 @@ ALLOWED_IMPORTS = {
     "fractions", "datetime", "json", "re", "string", "heapq", "bisect", "copy",
     "array", "typing", "dataclasses", "enum",
 }
-BANNED_CALLS = {"open", "exec", "eval", "compile", "__import__", "input", "breakpoint"}
+BANNED_CALLS = {
+    "open", "exec", "eval", "compile", "__import__", "input", "breakpoint",
+    "globals", "locals", "vars", "getattr", "setattr", "delattr", "type",
+}
 BANNED_NAMES = {"__builtins__", "__globals__", "__subclasses__", "__class__", "__mro__", "__base__"}
 
 
 def _check_ast_safety(code: str):
-    """AST 静态安全检查：限制 import 白名单、禁用文件/进程/反射类高危调用。"""
+    """AST 静态安全检查：限制 import 白名单、禁用文件/进程/反射类高危调用与全部双下划线属性。"""
     try:
         tree = ast.parse(code)
     except SyntaxError as e:
@@ -44,9 +47,9 @@ def _check_ast_safety(code: str):
                 return f"沙箱禁止调用: {node.func.id}()"
         elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
             return f"沙箱禁止访问: {node.id}"
-        elif isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr.endswith("__"):
-            if node.attr in BANNED_NAMES:
-                return f"沙箱禁止属性: {node.attr}"
+        elif isinstance(node, ast.Attribute) and (node.attr.startswith("__") or node.attr in ("__dict__",)):
+            # 拦截一切 dunder 属性（含 __dict__ / __loader__ / __subclasses__ 等反射逃逸入口）
+            return f"沙箱禁止属性: {node.attr}"
     return None
 
 
@@ -84,48 +87,100 @@ def run_python(code: str, timeout: int = SANDBOX_TIMEOUT) -> str:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def calculate(expression: str) -> str:
-    """数值/符号计算：支持算术、求和、方程、微积分、矩阵。"""
-    import numpy as np
-    res = {"input": expression}
-    # 1) 尝试用受限 eval 做纯数值表达式
-    safe_globals = {
-        "__builtins__": {}, "math": math, "np": np,
-        "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "pi": math.pi,
-        "e": math.e, "sum": sum, "range": range, "abs": abs, "pow": pow,
+# calculate 的纯数值白名单：不使用 eval，改由 AST 解释器执行，彻底消除沙箱逃逸
+_SAFE_FUNCS = {
+    "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
+    "asin": math.asin, "acos": math.acos, "atan": math.atan,
+    "log": math.log, "log10": math.log10, "exp": math.exp,
+    "abs": abs, "pow": pow, "round": round,
+    "floor": math.floor, "ceil": math.ceil, "factorial": math.factorial,
+}
+_SAFE_CONSTS = {"pi": math.pi, "e": math.e, "tau": math.tau}
+
+
+def _safe_eval_expr(node: "ast.AST") -> float:
+    """递归解释受限算术 AST：仅数字常量、四则/乘方、一元符号、白名单函数调用。"""
+    import operator
+    binops = {
+        ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+        ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod, ast.Pow: operator.pow,
     }
-    expr = expression.strip()
+    if isinstance(node, ast.Expression):
+        return _safe_eval_expr(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in _SAFE_CONSTS:
+        return _SAFE_CONSTS[node.id]
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        v = _safe_eval_expr(node.operand)
+        return v if isinstance(node.op, ast.UAdd) else -v
+    if isinstance(node, ast.BinOp) and type(node.op) in binops:
+        left = _safe_eval_expr(node.left)
+        right = _safe_eval_expr(node.right)
+        if isinstance(node.op, ast.Pow):
+            if abs(right) > 100 or abs(left) > 1e6:
+                raise ValueError("乘方指数/底数过大")
+        val = binops[type(node.op)](left, right)
+        if isinstance(val, (int, float)) and abs(val) > 1e12:
+            raise ValueError("计算结果超出安全范围")
+        return val
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        fn = _SAFE_FUNCS.get(node.func.id)
+        if fn is None or node.keywords or len(node.args) > 2:
+            raise ValueError("不支持的函数调用")
+        args = [_safe_eval_expr(a) for a in node.args]
+        return fn(*args)
+    raise ValueError("仅支持数字、四则运算、括号与白名单数学函数")
+
+
+def calculate(expression: str) -> str:
+    """数值/符号计算：AST 安全算术 + 求和 + 受限 sympy 符号求解（无 eval / 无 sympify 未净化输入）。"""
+    import re as _re
+    res = {"input": expression}
+    expr = (expression or "").strip()
+    if len(expr) > 300 or "__" in expr:
+        return json.dumps({"error": "表达式过长或含非法字符"}, ensure_ascii=False)
+    # 1) AST 安全解释纯数值表达式
     try:
-        val = eval(expr, safe_globals, {})  # 受限 builtins
+        val = _safe_eval_expr(ast.parse(expr, mode="eval"))
         res["result"] = str(val)
         return json.dumps(res, ensure_ascii=False)
     except Exception:
         pass
-    # 2) 求和类：'1 到 100 的和'
-    import re
-    m = re.search(r"(\d+)\s*(到|至|-|~)\s*(\d+)\s*的?(和|求和|sum)?", expr)
+    # 2) 求和类：'1 到 100 的和'（必须整串匹配，避免误吞 x**2-4=0 中的 '2-4'）
+    m = _re.fullmatch(r"\s*(\d+)\s*(到|至|-|~)\s*(\d+)\s*(?:的?(?:和|求和)|sum)?\s*", expr, _re.I)
     if m:
         a, b = int(m.group(1)), int(m.group(3))
+        if b - a > 100000:
+            return json.dumps({"error": "求和区间过大"}, ensure_ascii=False)
         res["result"] = sum(range(a, b + 1))
         return json.dumps(res, ensure_ascii=False)
-    # 3) 交给 sympy 符号求解
+    # 3) 受限 sympy 符号求解：先剥离中文引导词，再做严格字符集白名单校验
     try:
         import sympy as sp
         x = sp.Symbol("x")
-        if "方程" in expr or "=" in expr and "x" in expr:
-            eq_str = re.sub(r"^.*?[:：]", "", expr).replace("=", "-(")  # 粗解析
-            # 常规：解方程 x**2-4=0
-            m2 = re.search(r"([\d\s\+\-\*/\^\.x]+)\s*=\s*0", expr)
+        sym_str = _re.sub(r"[\u4e00-\u9fff，。：:？?！!、]", " ", expr.replace("^", "**")).strip()
+        # 仅允许数字、变量 x、四则/乘方、括号与空格；杜绝属性、调用、下划线、字符串等
+        if not sym_str or not _re.fullmatch(r"[0-9+\-*/().= xX]+", sym_str):
+            return json.dumps({"error": "表达式含不受支持的字符，已拒绝解析"}, ensure_ascii=False)
+        # 纯数值表达式已在 AST 阶段尝试；剩余纯数值串（如 9**9**9）交给 sympy 可能导致超大整数计算，直接拒绝
+        if not ("x" in sym_str.lower() or "=" in sym_str):
+            return json.dumps({"error": "纯数值表达式超出安全计算范围"}, ensure_ascii=False)
+        if len(sym_str) > 120 or sym_str.count("**") > 3 or any(len(n) > 12 for n in _re.findall(r"\d+", sym_str)):
+            return json.dumps({"error": "符号表达式过长或含过大数值，已拒绝"}, ensure_ascii=False)
+        if "方程" in expr or ("=" in sym_str and "x" in sym_str):
+            m2 = _re.search(r"([0-9+\-*/^().x\s]+)\s*=\s*0", expr.replace("^", "**"))
             if m2:
-                sol = sp.solve(sp.sympify(m2.group(1).replace("^", "**")), x)
+                sol = sp.solve(sp.sympify(m2.group(1).strip()), x)
                 res["result"] = f"x = {sol}"
                 return json.dumps(res, ensure_ascii=False)
         if "积分" in expr:
-            m2 = re.search(r"([\d\s\+\-\*/\^\.x]+)", expr)
-            val = sp.integrate(sp.sympify((m2.group(1) or "x").replace("^", "**")), x)
+            m2 = _re.search(r"([0-9+\-*/^().x\s]+)", sym_str)
+            val = sp.integrate(sp.sympify((m2.group(1) or "x").strip()), x)
             res["result"] = str(val)
             return json.dumps(res, ensure_ascii=False)
-        val = sp.sympify(expr.replace("^", "**"))
+        val = sp.sympify(sym_str)
         res["result"] = str(sp.N(val))
         return json.dumps(res, ensure_ascii=False)
     except Exception as e:

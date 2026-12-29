@@ -2,9 +2,13 @@
 """多模态工具：图像理解、语音转写、办公文件解析、图表生成。"""
 import json
 import re
+import threading
+import uuid
 from pathlib import Path
 
 from config import STATIC_DIR, UPLOAD_DIR, DEMO_MODE
+
+_PLOT_LOCK = threading.Lock()  # matplotlib 全局状态非线程安全：图表生成必须串行化
 
 
 def _client():
@@ -106,38 +110,40 @@ def parse_office_file(path: str = "", note: str = "") -> str:
 
 
 def generate_chart(topic: str = "", data_json: str = "") -> str:
-    """用 matplotlib 生成图表并输出到 static 目录，返回可访问 URL。"""
+    """用 matplotlib 生成图表并输出到 static 目录，返回可访问 URL（加锁防并发空白/覆盖）。"""
     import numpy as np
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib import font_manager
 
-    # 中文字体兜底
-    for fname in ("Microsoft YaHei", "SimHei", "SimSun", "DejaVu Sans"):
-        if any(fname in f.name for f in font_manager.fontManager.ttflist):
-            plt.rcParams["font.sans-serif"] = [fname]
-            break
-    plt.rcParams["axes.unicode_minus"] = False
-
-    chart_path = STATIC_DIR / f"chart_{len(list(STATIC_DIR.glob('chart_*.png'))) + 1}.png"
-    if data_json:
-        data = json.loads(data_json)
-        xs, ys = data.get("x", list(range(len(data.get("y", []))))), data.get("y", [])
-        plt.figure(figsize=(8, 4.8))
-        plt.plot(xs, ys, marker="o", linewidth=2)
-        plt.title(data.get("title", topic or "数据图表"))
-        plt.xlabel(data.get("xlabel", "x")); plt.ylabel(data.get("ylabel", "y"))
-        plt.grid(alpha=0.3)
-    else:
-        x = np.linspace(0, 4 * np.pi, 300)
-        y = np.sin(x)
-        plt.figure(figsize=(8, 4.8))
-        plt.plot(x, y, linewidth=2, label="sin(x)")
-        plt.title(topic[:40] if topic else "示例图表：正弦曲线")
-        plt.xlabel("x"); plt.ylabel("y"); plt.legend(); plt.grid(alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(chart_path, dpi=130)
-    plt.close()
+    # 唯一文件名 + 绘图锁：避免并发调用互相覆盖或产生空白图
+    chart_path = STATIC_DIR / f"chart_{uuid.uuid4().hex[:10]}.png"
+    with _PLOT_LOCK:
+        for fname in ("Microsoft YaHei", "SimHei", "SimSun", "DejaVu Sans"):
+            if any(fname in f.name for f in font_manager.fontManager.ttflist):
+                plt.rcParams["font.sans-serif"] = [fname]
+                break
+        plt.rcParams["axes.unicode_minus"] = False
+        try:
+            if data_json:
+                data = json.loads(data_json)
+                xs, ys = data.get("x", list(range(len(data.get("y", []))))), data.get("y", [])
+                plt.figure(figsize=(8, 4.8))
+                plt.plot(xs, ys, marker="o", linewidth=2)
+                plt.title(data.get("title", topic or "数据图表"))
+                plt.xlabel(data.get("xlabel", "x")); plt.ylabel(data.get("ylabel", "y"))
+                plt.grid(alpha=0.3)
+            else:
+                x = np.linspace(0, 4 * np.pi, 300)
+                y = np.sin(x)
+                plt.figure(figsize=(8, 4.8))
+                plt.plot(x, y, linewidth=2, label="sin(x)")
+                plt.title(topic[:40] if topic else "示例图表：正弦曲线")
+                plt.xlabel("x"); plt.ylabel("y"); plt.legend(); plt.grid(alpha=0.3)
+            plt.tight_layout()
+            plt.savefig(chart_path, dpi=130)
+        finally:
+            plt.close("all")
     return json.dumps({"chart_url": f"/api/chart/{chart_path.name}", "file": str(chart_path),
                        "title": topic}, ensure_ascii=False)

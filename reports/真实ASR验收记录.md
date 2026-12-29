@@ -45,3 +45,12 @@
 
 - 回放均 200；伪装 `.wav` 文件头被 400 拦截且 `asr_called=false`；两页面 JS 语法与手动识别逻辑检查通过。
 - 本次新增真实 ASR 调用 **2 次**（8.0 秒音频）；连同 13:47 首次验收共 4 次、16.0 秒音频，需在百炼控制台核对账单。
+
+## 短音频安全复验（2026-12-29 20:25 GMT+5:30）
+
+按「先安全检查、若可行仅测一段短音频」要求，使用与两个 Streamlit 页面同一调用链 `tools.multimodal.transcribe_audio(..., allow_asr=True)` 执行 **1 次**：
+
+- 离线前检通过：扩展名 `.wav`、RIFF/WAVE 魔数、WAV 帧完整性、时长 1.0s（0.3~30s 范围内）、合成测试音 `uploads/asr_test.wav`（32044 字节，peak=7999，非个人语音）。
+- 真实模式：`DEMO_MODE=False`，`ALLOW_ASR=True`，模型 `qwen-audio-3.1-asr-flash`（白名单内）。
+- 结果：上游返回异常，工具按脱敏约定仅输出「语音识别服务异常或超时，请检查百炼额度与服务状态」，`transcript_len=0`；**未重试、未输出密钥或请求详情**。
+- 本轮新增真实 ASR 调用 **1 次**（1.0 秒音频）。结论：本地安全守卫与手动触发流程有效，但上游服务/额度状态需先在百炼控制台核对；Streamlit Cloud 公开应用建议保持 `ALLOW_ASR=0`、`ALLOW_ROBOTICS_ASR=0`，不对匿名访客开放 ASR。

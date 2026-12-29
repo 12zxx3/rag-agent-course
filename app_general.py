@@ -8,11 +8,30 @@
 import asyncio
 import io
 import json
+import os
+import re
 import uuid
 import wave
 from pathlib import Path
 
 import streamlit as st
+
+# Streamlit Cloud Secrets -> os.environ（仅白名单键注入，绝不打印/回显任何键值）
+# config.py 用 load_dotenv(默认不覆盖已有环境变量)，因此 Secrets 优先级高于本地 .env
+_SECRET_KEYS = (
+    "DASHSCOPE_API_KEY", "DASHSCOPE_BASE_URL", "QWEN_MODEL_MAIN", "QWEN_MODEL_ASR",
+    "ALLOW_ASR", "ALLOW_ROBOTICS_ASR", "ASR_TIMEOUT", "AUDIO_MAX_SEC",
+    "ACCESS_PASSWORD", "UPLOAD_MAX_MB", "UPLOAD_MAX_FILES", "SANDBOX_TIMEOUT",
+    "AGENT_MAX_TURNS", "CONTEXT_MAX_CHARS",
+)
+try:
+    for _k in _SECRET_KEYS:
+        if _k in st.secrets:
+            _v = str(st.secrets[_k]).strip()
+            if _v:
+                os.environ[_k] = _v
+except Exception:
+    pass  # 本地无 .streamlit/secrets.toml 时静默跳过
 
 from config import (
     ALLOW_ASR, ASR_MODEL, DEMO_MODE, MODEL_MAIN, UPLOAD_DIR, UPLOAD_MAX_MB,
@@ -20,13 +39,14 @@ from config import (
 from core.audio import (
     AUDIO_EXTS, AudioError, check_duration_seconds, check_magic, probe_audio_duration,
 )
-from core.guard import chart_file
+from core.guard import CHART_NAME_RE, chart_file
 from core.loop import AgentLoop
 from tools.multimodal import parse_office_file, transcribe_audio, understand_image
 
 ASR_FLAG = "ALLOW_ASR"
 ASR_ENABLED = ALLOW_ASR
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+_CHART_FILE_RE = re.compile(CHART_NAME_RE.pattern.lstrip("^").rstrip("$"))  # 在 JSON 轨迹中提取文件名
 
 st.set_page_config(page_title="通用智能体 · Qwen 手写主循环", page_icon="🤖", layout="wide")
 
@@ -76,13 +96,24 @@ def save_audio(uploaded) -> dict:
             "duration_sec": duration, "ext": ext}
 
 
-def render_charts(text: str):
+def collect_charts(answer: str, trace=None) -> list:
+    """从最终答复 + 工具轨迹中提取真实存在的图表文件（去重，修复真实模式模型不复述 URL 导致图不显示）。"""
+    blob = str(answer or "")
+    for t in trace or []:
+        blob += "\n" + str(t.get("result") or "")
+    names = []
+    for n in _CHART_FILE_RE.findall(blob):
+        if n not in names and chart_file(n):
+            names.append(n)
+    return names
+
+
+def render_charts(names):
     """展示工具生成的图表，路径经 core/guard.py 白名单解析（不改动鉴权逻辑）。"""
-    import re
-    for match in re.findall(r"/api/chart/[A-Za-z0-9_\-]+\.png", text or ""):
-        p = chart_file(Path(match).name)
+    for n in names or []:
+        p = chart_file(n)
         if p:
-            st.image(str(p), caption=Path(match).name)
+            st.image(str(p), caption=n)
 
 
 def attachment_text(files) -> str:
@@ -174,7 +205,7 @@ def main():
         with st.chat_message(m["role"]):
             st.markdown(m["content"])
             if m["role"] == "assistant":
-                render_charts(m["content"])
+                render_charts(m.get("charts"))
 
     files = st.file_uploader("上传附件（图片 / 办公文件）", accept_multiple_files=True,
                              key="general_files")
@@ -195,14 +226,15 @@ def main():
                 except Exception as e:
                     out = {"answer": f"执行异常（已隐藏细节）：{type(e).__name__}", "trace": []}
                 answer = out.get("answer") or "（无返回）"
+                charts = collect_charts(answer, out.get("trace"))
                 st.markdown(answer)
-                render_charts(answer)
+                render_charts(charts)
                 if out.get("trace"):
                     with st.expander(f"工具调用轨迹（{len(out['trace'])} 次）"):
                         for t in out["trace"]:
                             st.markdown(f"**{t.get('tool')}** `{json.dumps(t.get('args'), ensure_ascii=False)[:160]}`")
                             st.code(str(t.get("result"))[:600])
-        st.session_state.messages.append({"role": "assistant", "content": answer})
+        st.session_state.messages.append({"role": "assistant", "content": answer, "charts": charts})
 
 
 if __name__ == "__main__":
