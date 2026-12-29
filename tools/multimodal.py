@@ -119,11 +119,24 @@ def generate_chart(topic: str = "", data_json: str = "") -> str:
 
     # 唯一文件名 + 绘图锁：避免并发调用互相覆盖或产生空白图
     chart_path = STATIC_DIR / f"chart_{uuid.uuid4().hex[:10]}.png"
+    # 云端 Linux 常无中文字体：选不到 CJK 字体时标题/标签降级为 ASCII，避免渲染成方块
+    cjk_candidates = ("Microsoft YaHei", "SimHei", "SimSun", "Noto Sans CJK SC",
+                      "Noto Sans CJK JP", "WenQuanYi Micro Hei", "Source Han Sans CN",
+                      "PingFang SC", "Arial Unicode MS")
+    installed = [f.name.lower() for f in font_manager.fontManager.ttflist]
+    cjk_font = next((f for f in cjk_candidates if f.lower() in installed), None)
+    has_cjk = bool(cjk_font)
+
+    def _label(text, fallback):
+        s = str(text or "").strip()[:60]
+        if has_cjk:
+            return s or fallback
+        ascii_only = re.sub(r"[^\x20-\x7e]", " ", s)
+        ascii_only = " ".join(ascii_only.split())
+        return ascii_only or fallback
+
     with _PLOT_LOCK:
-        for fname in ("Microsoft YaHei", "SimHei", "SimSun", "DejaVu Sans"):
-            if any(fname in f.name for f in font_manager.fontManager.ttflist):
-                plt.rcParams["font.sans-serif"] = [fname]
-                break
+        plt.rcParams["font.sans-serif"] = [cjk_font, "DejaVu Sans"] if has_cjk else ["DejaVu Sans"]
         plt.rcParams["axes.unicode_minus"] = False
         try:
             if data_json:
@@ -131,15 +144,16 @@ def generate_chart(topic: str = "", data_json: str = "") -> str:
                 xs, ys = data.get("x", list(range(len(data.get("y", []))))), data.get("y", [])
                 plt.figure(figsize=(8, 4.8))
                 plt.plot(xs, ys, marker="o", linewidth=2)
-                plt.title(data.get("title", topic or "数据图表"))
-                plt.xlabel(data.get("xlabel", "x")); plt.ylabel(data.get("ylabel", "y"))
+                plt.title(_label(data.get("title") or topic or "数据图表", "Data Chart"))
+                plt.xlabel(_label(data.get("xlabel"), "x"))
+                plt.ylabel(_label(data.get("ylabel"), "y"))
                 plt.grid(alpha=0.3)
             else:
                 x = np.linspace(0, 4 * np.pi, 300)
                 y = np.sin(x)
                 plt.figure(figsize=(8, 4.8))
                 plt.plot(x, y, linewidth=2, label="sin(x)")
-                plt.title(topic[:40] if topic else "示例图表：正弦曲线")
+                plt.title(_label(topic[:40] if topic else "示例图表：正弦曲线", "Example: sine curve"))
                 plt.xlabel("x"); plt.ylabel("y"); plt.legend(); plt.grid(alpha=0.3)
             plt.tight_layout()
             plt.savefig(chart_path, dpi=130)
