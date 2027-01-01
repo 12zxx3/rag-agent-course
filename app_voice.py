@@ -74,8 +74,23 @@ def check_wav_complete(data: bytes):
         pass
 
 
+def _wav_peak(data: bytes) -> int:
+    """返回 16-bit PCM WAV 的峰值振幅；非 16-bit 返回 None（跳过静音检测）。"""
+    try:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            if w.getsampwidth() != 2:
+                return None
+            raw = w.readframes(w.getnframes())
+        if len(raw) < 2:
+            return 0
+        return max(abs(int.from_bytes(raw[i:i + 2], "little", signed=True))
+                   for i in range(0, len(raw) - 1, 2))
+    except Exception:
+        return None
+
+
 def save_validated_audio(data: bytes, filename: str) -> dict:
-    """统一校验音频格式、魔数、大小、WAV 完整性与时长，保存后返回元数据。"""
+    """统一校验音频格式、魔数、大小、WAV 完整性、静音与时长，保存后返回元数据。"""
     name = Path(filename or "voice.wav").name
     ext = Path(name).suffix.lower()
     if ext not in AUDIO_EXTS:
@@ -88,6 +103,12 @@ def save_validated_audio(data: bytes, filename: str) -> dict:
         raise VoiceError(f"文件内容与 {ext} 格式不符（文件头校验失败），请重新录制或转换格式")
     if ext == ".wav":
         check_wav_complete(data)
+        peak = _wav_peak(data)
+        if peak is not None and peak < 300:
+            raise VoiceError(
+                "录音音量过低或未检测到声音（请允许麦克风权限、靠近麦克风清楚说 3~5 秒）；"
+                "本次未发起识别，也未提交任何问题。"
+            )
     dest = UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}{ext}"
     try:
         dest.write_bytes(data)
@@ -119,10 +140,18 @@ def transcribe_audio_file(path: str, flag_name: str, allow_asr: bool = None) -> 
     try:
         # QwenClient.transcribe 内部以 base64 data URI 直传音频字节，无需公网音频 URL
         text = QwenClient().transcribe(path, allow_asr=True)
+    except RuntimeError as e:
+        if str(e) == "ASR_NO_SPEECH":
+            raise VoiceError(
+                "未能从音频中检测到人声：请允许麦克风权限、靠近麦克风清楚说 3~5 秒，"
+                "或换一段含清晰语音的音频；本次未提交任何问题。"
+            ) from None
+        raise VoiceError(
+            f"语音识别服务异常或超时（{ASR_MODEL}）：请稍后重试；本次未提交任何问题。"
+        ) from None
     except Exception:
         raise VoiceError(
-            f"语音识别服务异常或超时（{ASR_MODEL}）：请检查百炼额度与服务状态后重试；"
-            "本次未提交任何问题。"
+            f"语音识别服务异常或超时（{ASR_MODEL}）：请稍后重试；本次未提交任何问题。"
         ) from None
     text = (text or "").strip()
     if not text or text.startswith("【演示模式") or text.startswith("【语音转写"):

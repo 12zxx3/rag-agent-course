@@ -252,8 +252,12 @@ class QwenClient:
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         try:
             resp = requests.post(DASHSCOPE_ASR_URL, headers=headers, json=payload, timeout=ASR_TIMEOUT)
+            if resp.status_code == 400 and "ASR_RESPONSE_HAVE_NO_WORDS" in resp.text:
+                raise RuntimeError("ASR_NO_SPEECH")
             resp.raise_for_status()
             j = resp.json()
+        except RuntimeError:
+            raise
         except Exception:
             # 不回显异常文本，防止 URL/请求头/密钥或音频内容进入日志与前端
             raise RuntimeError("ASR_UPSTREAM_ERROR")
