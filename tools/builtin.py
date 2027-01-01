@@ -148,14 +148,18 @@ def calculate(expression: str) -> str:
         return json.dumps(res, ensure_ascii=False)
     except Exception:
         pass
-    # 2) 求和类：'1 到 100 的和'（必须整串匹配，避免误吞 x**2-4=0 中的 '2-4'）
-    m = _re.fullmatch(r"\s*(\d+)\s*(到|至|-|~)\s*(\d+)\s*(?:的?(?:和|求和)|sum)?\s*", expr, _re.I)
-    if m:
-        a, b = int(m.group(1)), int(m.group(3))
-        if b - a > 100000:
-            return json.dumps({"error": "求和区间过大"}, ensure_ascii=False)
-        res["result"] = sum(range(a, b + 1))
-        return json.dumps(res, ensure_ascii=False)
+    # 2) 求和类：'1 到 100 的和' / '计算 1 到 100 的和'
+    #    先剥离中文引导词再整串匹配，且排除含 x/= 的符号表达式，避免误吞方程
+    sum_expr = _re.sub(r"^(?:请|帮忙|帮我)?\s*(?:计算|求|算出|求和|算一下|算一算)\s*", "", expr)
+    if not _re.search(r"[=xX]", expr):
+        m = _re.fullmatch(r"\s*(\d+)\s*(到|至|-|~)\s*(\d+)\s*(?:的?(?:和|求和)|sum)?\s*",
+                          sum_expr, _re.I)
+        if m:
+            a, b = int(m.group(1)), int(m.group(3))
+            if b - a > 100000:
+                return json.dumps({"error": "求和区间过大"}, ensure_ascii=False)
+            res["result"] = sum(range(a, b + 1))
+            return json.dumps(res, ensure_ascii=False)
     # 3) 受限 sympy 符号求解：先剥离中文引导词，再做严格字符集白名单校验
     try:
         import sympy as sp

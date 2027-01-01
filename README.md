@@ -28,10 +28,10 @@ streamlit run app_robotics.py --server.port 8502 --server.headless true
 ```
 
 - `app_general.py`：通用智能体；`app_robotics.py`：RAG-6DPose 复现评测助手。两者复用同一套 `core/` 内核，不改动登录、HSTS、图片鉴权等既有功能。
-- 语音开关相互独立：`ALLOW_ASR`（通用）/ `ALLOW_ROBOTICS_ASR`（科研助手），`1` 开启、`0` 关闭。
-- 两页面默认勾选「仅上传、暂不识别」：上传只做格式/魔数/大小/时长校验并保存，**必须手动点击「▶ 开始识别」**才会调用一次 `qwen-audio-3.1-asr-flash`。
+- 语音开关相互独立：`ALLOW_ASR`（通用）/ `ALLOW_ROBOTICS_ASR`（科研助手），默认启用（留空即为 `1`），设为 `0` 可作运维级紧急熔断。
+- 两页面底部聊天输入栏集成「附件 / 麦克风 / 发送」（Streamlit 原生 16kHz 录音）：录音结束或上传音频文件后自动经 `app_voice.py` 校验并调用 `qwen-audio-3.1-asr-flash`，转写文本与手动输入走完全相同的智能体主循环；失败时明确报错且不提交。
 - 科研助手评测结果统一带 `sample_demo` / `data_label` 标注，为示例数据全量推理的功能演示，不是真实 T-LESS 复现或 BOP 评测结果。
-- **Streamlit Cloud Secrets**：两个应用在导入 `config.py` 前把 Secrets 白名单键注入 `os.environ`（键名见 `.env.example`），只需在 Cloud → App settings → Secrets 填写 `DASHSCOPE_API_KEY` 即可进入真实模式；应用代码与日志均不输出密钥值。公开访问时建议两个 ASR 开关保持 `0`，避免匿名访客消耗语音额度。
+- **Streamlit Cloud Secrets**：两个应用在导入 `config.py` 前把 Secrets 白名单键注入 `os.environ`（键名见 `.env.example`），只需在 Cloud → App settings → Secrets 填写 `DASHSCOPE_API_KEY` 即可进入真实模式；应用代码与日志均不输出密钥值。语音默认启用，公开访问时请留意百炼语音额度与账单；如需临时停用，可在 Secrets 将 `ALLOW_ASR` / `ALLOW_ROBOTICS_ASR` 设为 `0`。
 - 图表显示：从最终答复与工具调用轨迹共同提取图片文件名（经 `core/guard.py` 白名单校验），修复真实模式下模型不复述 URL 导致图表不显示的问题；`matplotlib` 绘图加锁并使用唯一文件名防并发覆盖。
 
 > **双模式说明**：未配置 `DASHSCOPE_API_KEY` 时为「离线演示模式」，走完全相同的手写主循环与 Function Calling 协议，由本地规则驱动，便于离线验证能力链路；填入 Key 后自动切换为通义千问真实推理（联网搜索、图像理解、ASR 转写）。主模型 `qwen3.8-flash`，语音识别 `qwen-audio-3.1-asr-flash`（需 `ALLOW_ASR=1`）。上下文检索**仅 Grep 关键词匹配 + 上下文压缩**，不调用 Embedding、不实现向量 RAG。

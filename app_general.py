@@ -2,16 +2,15 @@
 """通用智能体 · Streamlit 应用（复用 core/loop.py 手写主循环，不改动内核）。
 
 启动：streamlit run app_general.py
-语音：默认勾选「仅上传、暂不识别」；上传只做格式/大小/时长校验并保存，
-      只有手动点击「开始识别」才调用一次 qwen-audio-3.1-asr-flash（开关 ALLOW_ASR）。
+语音：底部聊天输入栏集成附件/麦克风/发送（原生 16kHz 录音），录音或音频附件
+      经 app_voice.py 统一校验后自动调用 qwen-audio-3.1-asr-flash，转写文本
+      与手动输入走完全相同的 AgentLoop.run 主循环。
 """
 import asyncio
-import io
 import json
 import os
 import re
 import uuid
-import wave
 from pathlib import Path
 
 import streamlit as st
@@ -34,16 +33,17 @@ except Exception:
     pass  # 本地无 .streamlit/secrets.toml 时静默跳过
 
 from config import (
-    ALLOW_ASR, ASR_MODEL, DEMO_MODE, MODEL_MAIN, UPLOAD_DIR, UPLOAD_MAX_MB,
+    ALLOW_ASR, ASR_MODEL, DEMO_MODE, MODEL_MAIN, UPLOAD_DIR,
 )
-from core.audio import (
-    AUDIO_EXTS, AudioError, check_duration_seconds, check_magic, probe_audio_duration,
+from app_voice import (
+    ASR_FLAGS, VoiceError, chat_composer, extra_audio_uploader, inject_mobile_css,
+    render_audio_previews, resolve_voice_input,
 )
 from core.guard import CHART_NAME_RE, chart_file
 from core.loop import AgentLoop
-from tools.multimodal import parse_office_file, transcribe_audio, understand_image
+from tools.multimodal import parse_office_file, understand_image
 
-ASR_FLAG = "ALLOW_ASR"
+ASR_FLAG = ASR_FLAGS["general"]
 ASR_ENABLED = ALLOW_ASR
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 _CHART_FILE_RE = re.compile(CHART_NAME_RE.pattern.lstrip("^").rstrip("$"))  # 在 JSON 轨迹中提取文件名
@@ -56,44 +56,6 @@ def get_loop() -> AgentLoop:
     if "loop" not in st.session_state:
         st.session_state.loop = AgentLoop()
     return st.session_state.loop
-
-
-def check_wav_complete(data: bytes):
-    """额外拦截被截断的 WAV：头部声明帧数与实际数据块不符（不改动 core/audio.py）。"""
-    try:
-        with wave.open(io.BytesIO(data), "rb") as w:
-            declared = w.getnframes() * w.getnchannels() * w.getsampwidth()
-            actual = len(w.readframes(w.getnframes()))
-        if actual < declared:
-            raise AudioError("WAV 数据不完整（文件被截断）")
-    except AudioError:
-        raise
-    except Exception:
-        pass
-
-
-def save_audio(uploaded) -> dict:
-    """复用 core/audio.py 的校验规则：格式、魔数、大小、时长；失败即清理。"""
-    name = Path(uploaded.name or "voice.wav").name
-    ext = Path(name).suffix.lower()
-    if ext not in AUDIO_EXTS:
-        raise AudioError(f"不支持的音频格式 {ext or '(无扩展名)'}")
-    data = uploaded.getvalue()
-    if len(data) > UPLOAD_MAX_MB * 1024 * 1024:
-        raise AudioError(f"文件超过 {UPLOAD_MAX_MB} MB 上限", 413)
-    if not check_magic(data[:32], ext):
-        raise AudioError(f"文件内容与 {ext} 格式不符（文件头校验失败）")
-    if ext == ".wav":
-        check_wav_complete(data)
-    dest = UPLOAD_DIR / f"{uuid.uuid4().hex[:8]}{ext}"
-    dest.write_bytes(data)
-    try:
-        duration = check_duration_seconds(probe_audio_duration(dest, ext))
-    except AudioError:
-        dest.unlink(missing_ok=True)
-        raise
-    return {"name": name, "path": str(dest), "bytes": len(data),
-            "duration_sec": duration, "ext": ext}
 
 
 def collect_charts(answer: str, trace=None) -> list:
@@ -126,76 +88,20 @@ def attachment_text(files) -> str:
         dest.write_bytes(f.getvalue())
         if ext in IMAGE_EXTS:
             out += f"\n[图像理解] {understand_image(question='描述这张图片', image_path=str(dest))}"
-        elif ext in AUDIO_EXTS:
-            continue  # 音频由语音面板单独处理，绝不在此自动识别
+        elif ext in (".wav", ".mp3", ".m4a", ".ogg", ".flac"):
+            continue  # 音频统一走 app_voice 的 ASR 流程，不在此当作文档解析
         else:
             out += f"\n[文件解析:{name}] {parse_office_file(path=str(dest))}"
     return out
 
 
-def voice_panel():
-    """两步流程：仅上传（默认）→ 手动点「开始识别」才调用一次 ASR。"""
-    st.subheader("🎙 语音输入")
-    only = st.checkbox("仅上传、暂不识别", value=True, key="upload_only",
-                       help="默认勾选；无论是否勾选，上传都不会调用 ASR，必须手动点击「开始识别」")
-    if not only:
-        st.caption("已取消勾选；出于计费安全，上传仍不自动识别，请手动点击「▶ 开始识别」。")
-    audio = st.file_uploader("上传语音（wav / mp3 / m4a / ogg / flac）",
-                             type=[e.lstrip(".") for e in AUDIO_EXTS], key="audio_uploader")
-    st.caption(f"模型：{ASR_MODEL} · 独立开关 {ASR_FLAG}={'1' if ASR_ENABLED else '0'} · "
-               f"上限 {UPLOAD_MAX_MB}MB / 0.3~30 秒")
-
-    if audio is None:
-        st.session_state.audio_info = None
-        st.session_state.asr_result = None
-        return None
-
-    key = f"{audio.name}:{audio.size}"
-    if st.session_state.get("audio_key") != key:
-        try:
-            st.session_state.audio_info = save_audio(audio)
-            st.session_state.audio_key = key
-            st.session_state.asr_result = None
-        except AudioError as e:
-            st.error(f"音频校验失败：{e}")
-            st.session_state.audio_info = None
-            return None
-
-    info = st.session_state.audio_info
-    if not info:
-        return None
-    st.audio(audio.getvalue(), format=f"audio/{info['ext'].lstrip('.')}")
-    st.caption(f"{info['name']} · {info['duration_sec']:.1f}s · "
-               f"{info['bytes'] / 1024:.1f} KB · 本次上传未调用 ASR（asr_called=false）")
-
-    if st.button("▶ 开始识别", key="start_asr"):
-        if st.session_state.get("asr_result") is None:
-            st.session_state.asr_result = transcribe_audio(
-                audio_path=info["path"], allow_asr=ASR_ENABLED)
-            st.session_state.asr_calls = st.session_state.get("asr_calls", 0) + 1
-
-    result = st.session_state.get("asr_result")
-    if result:
-        try:
-            payload = json.loads(result)
-        except Exception:
-            payload = {"transcript": str(result)}
-        text = (payload.get("transcript") or "").strip()
-        st.success(f"识别完成（本会话 ASR 调用 {st.session_state.get('asr_calls', 0)} 次）"
-                   + ("" if ASR_ENABLED else f"；{ASR_FLAG}=0，未发起真实调用"))
-        st.text_area("识别文字", value=text or "（空）", key="asr_text", height=90)
-        if text and st.button("把识别文字发给主模型", key="send_asr_text"):
-            return text
-    return None
-
-
 def main():
+    inject_mobile_css()
     st.title("通用智能体 · Qwen 手写主循环")
     st.caption("一套内核 · 多模态交互 / 工具调用 / 子智能体并发 / Grep+压缩上下文工程")
     with st.sidebar:
         st.markdown(f"**运行模式**：{'离线演示（无 API Key·完整链路）' if DEMO_MODE else '真实模式 · ' + MODEL_MAIN}")
-        st.markdown(f"**语音**：{ASR_MODEL}，开关 `{ASR_FLAG}={'1' if ASR_ENABLED else '0'}`")
-        st.markdown("**说明**：未开启 `ALLOW_ASR` 或离线演示时，点击开始识别只返回说明文字，不产生费用。")
+        st.markdown(f"**语音**：{ASR_MODEL} · 16kHz 录音自动转写")
         st.markdown("---")
         st.markdown("chat：`streamlit run app_general.py`")
 
@@ -207,22 +113,30 @@ def main():
             if m["role"] == "assistant":
                 render_charts(m.get("charts"))
 
-    files = st.file_uploader("上传附件（图片 / 办公文件）", accept_multiple_files=True,
-                             key="general_files")
-    with st.expander("语音输入（默认仅上传，不识别）", expanded=True):
-        from_voice = voice_panel()
+    text, files, audio = chat_composer(key="general_chat")
+    with st.expander("📎 上传音频文件（备用入口）", expanded=False):
+        extra_audio = extra_audio_uploader("general_audio_file")
+        if extra_audio and audio is None:
+            audio = extra_audio
 
-    prompt = st.chat_input("输入问题，或上传语音后点「开始识别」")
-    user_text = prompt or from_voice
+    try:
+        user_text, doc_files, previews = resolve_voice_input(
+            text, files, audio, ASR_FLAG, ASR_ENABLED)
+    except VoiceError as e:
+        st.error(str(e))
+        user_text, doc_files, previews = "", [], []
+    if not user_text and doc_files:
+        user_text = "请解析我上传的附件"
     if user_text:
         st.session_state.messages.append({"role": "user", "content": user_text})
         with st.chat_message("user"):
             st.markdown(user_text)
+            render_audio_previews(previews)
         with st.chat_message("assistant"):
             with st.spinner("主循环执行中…"):
                 try:
                     out = asyncio.run(get_loop().run(
-                        user_text, "streamlit_general", attachment_text(files)))
+                        user_text, "streamlit_general", attachment_text(doc_files)))
                 except Exception as e:
                     out = {"answer": f"执行异常（已隐藏细节）：{type(e).__name__}", "trace": []}
                 answer = out.get("answer") or "（无返回）"

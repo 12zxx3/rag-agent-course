@@ -26,9 +26,10 @@ MODEL_MAIN = os.getenv("QWEN_MODEL_MAIN", "qwen3.8-flash")    # 主脑：工具�
 # 图像理解复用主脑（qwen3.8-flash 原生支持图片/视频输入），不再单独调用 VL 模型
 MODEL_VL = MODEL_MAIN
 MODEL_ASR = os.getenv("QWEN_MODEL_ASR", "qwen-audio-3.1-asr-flash")   # 需授权后才调用
-# 两个系统的 ASR 开关相互独立：1=开启调用，0=关闭（默认均关闭）
-ALLOW_ASR = os.getenv("ALLOW_ASR", "0") == "1"                  # 通用智能体（8000）
-ALLOW_ROBOTICS_ASR = os.getenv("ALLOW_ROBOTICS_ASR", "0") == "1"  # 科研助手（8001）
+# 两个系统的 ASR 开关相互独立：默认启用（聊天输入栏直接录音识别，不再有页面关闭开关）
+# 保留环境变量作为运维级紧急熔断：设为 0 可阻止真实 ASR 调用。
+ALLOW_ASR = os.getenv("ALLOW_ASR", "1") == "1"                  # 通用智能体（8000 / app_general.py）
+ALLOW_ROBOTICS_ASR = os.getenv("ALLOW_ROBOTICS_ASR", "1") == "1"  # 科研助手（8001 / app_robotics.py）
 ASR_MODEL = MODEL_ASR
 ASR_TIMEOUT = max(5, min(120, int(os.getenv("ASR_TIMEOUT", "60"))))  # 单次 ASR 超时(秒)
 AUDIO_MIN_SEC = 0.3
